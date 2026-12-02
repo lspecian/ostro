@@ -166,6 +166,7 @@ policy lists the host explicitly. `ssrf_table.rs` covers the table at the bridge
 
 ## 6. `allow_private` (operator override)
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [egress]
 allow_private = ["10.20.0.0/16", "fd12:3456::/48"]

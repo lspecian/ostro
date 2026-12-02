@@ -12,6 +12,7 @@ and `crates/ostro/tests/worker_e2e.rs` (`listener` legs).
 
 ## 1. `[api.tls]` modes
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [api.tls]
 mode = "auto"              # auto | off | self-signed | files | acme
@@ -59,6 +60,7 @@ node certificate, in about 100-200 ms; later starts reuse them in under 1 ms.
 
 ## 3. ACME (D-W6, D-W23)
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [api.tls]
 mode = "acme"

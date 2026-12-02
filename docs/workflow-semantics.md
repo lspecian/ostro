@@ -105,6 +105,7 @@ later wait of that name, or refused with 409 if the run has ended meanwhile. A t
 that races a signal already matched is a no-op. Sleep timers (`ctx.sleep`) have no
 timeout; they simply fire (`timer_fired`).
 
+<!-- ostro:illustrative pseudo (sketch of the shape, not compiled) -->
 ```rust
 match ctx.wait_signal::<bool>("approve", Some(Duration::from_secs(3600))).wait() {
     Ok(ok) => { /* approved or rejected */ }
@@ -273,6 +274,7 @@ applies to a resumed run. On expiry the run ends `timed_out` with reason
 A workflow creates a token, hands it to an external system, and waits for that system to
 complete it:
 
+<!-- ostro:illustrative pseudo (sketch of the shape, not compiled) -->
 ```rust
 let t = ctx.create_await_token::<serde_json::Value>(Some(Duration::from_secs(86_400)));
 send_to_partner(t.token());          // e.g. inside a step

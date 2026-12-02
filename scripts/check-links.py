@@ -185,7 +185,11 @@ def check_markers(files):
     for path in files:
         d = doc(path)
         r = rel(path)
-        in_migrations = r.replace(os.sep, "/").startswith("docs/migrations/")
+        rn = r.replace(os.sep, "/")
+        # Historical material is exempt: the archive and the numbered design documents.
+        if rn.startswith("docs/archive/") or re.match(r"docs/0[1-5]-[^/]*\.md$", rn):
+            continue
+        in_migrations = rn.startswith("docs/migrations/")
         for (o, _c, info, _content) in d.blocks:
             lang = info.split()[0].lower() if info else ""
             if lang not in MARKED_LANGS:

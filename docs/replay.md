@@ -133,6 +133,7 @@ runs that exercise rare branches.
 Changing the order or the identity of commands breaks every open run that already passed
 that point. Put the new code behind a patch check:
 
+<!-- ostro:illustrative pseudo (sketch of the shape, not compiled) -->
 ```rust
 let steps = if ctx.patched("reorder") {
     vec![step_b()?, step_a()?]   // new runs

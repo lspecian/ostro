@@ -107,6 +107,7 @@ OTLP alike.
 
 ## JSON logs
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [log]
 format = "json"   # or [telemetry] log_format = "json"
@@ -181,6 +182,7 @@ activations under a missing parent.
 
 ### Hooks for Phase 6/7 (ostro-engine `telemetry`)
 
+<!-- ostro:illustrative pseudo (sketch of the shape, not compiled) -->
 ```rust
 pub fn effect_span_context(run_id: &str, traceparent: Option<&str>, op: u64) -> SpanContext;
 pub fn effect_span(run: &RunTrace, op: u64, kind: &str, start: SystemTime, end: SystemTime,

@@ -97,6 +97,7 @@ Every node needs the same `cluster_id`, the same CA (certificate and key) and th
 other voters. Each node issues its own node certificate from the shared CA at startup (node SAN
 URI with its `node_id`, plus `[cluster] advertise` names and loopback).
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [node]
 node_id = 1                      # non-zero, unique; bound into node.toml at first boot

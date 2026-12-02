@@ -36,7 +36,7 @@ below the committed offset is durable.
 
 ## Configuration: `[[triggers.kafka]]`
 
-<!-- ostro:illustrative (the same shape as crates/ostro/tests/kafka_crash.rs writes) -->
+<!-- ostro:illustrative pseudo (the same shape as crates/ostro/tests/kafka_crash.rs writes) -->
 ```toml
 [[triggers.kafka]]
 name = "orders"                       # required, ^[A-Za-z0-9][A-Za-z0-9._-]{0,115}$

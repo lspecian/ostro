@@ -235,6 +235,7 @@ The engine and API limits, their defaults, configuration keys and errors are doc
 [limits.md](limits.md) and served at `GET /v1/limits` (`ostro limits`). The per-run
 limits are set in `[limits]`:
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [limits]
 max_history_events = 50000

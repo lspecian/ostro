@@ -187,6 +187,7 @@ step is done.
    move the old key to the old keys, then restart the node. Wait until it is back
    (`ostro cluster status`) before you go to the next node.
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
    ```toml
    [secrets]
    sealing_key_file      = "/etc/ostro/sealing-2026.key.b64"   # new, current
@@ -241,6 +242,7 @@ progress, some nodes may not hold the new key yet.
 
 Secrets resolve through an ordered provider chain. The first provider that has the name wins.
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [secrets]
 providers        = ["sealed", "env", "file"]     # order matters; also "vault", "k8s"

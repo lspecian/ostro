@@ -50,6 +50,7 @@ any handler runs (DNS-rebinding protection). Allowed are the bound listen addres
 loopback names `localhost`, `127.0.0.1` and `[::1]` with any port, and the entries of
 `[ui] allowed_hosts` (an entry with a port matches exactly, without a port any port):
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [ui]
 allowed_hosts = ["ostro.internal", "ostro.example.com:8443"]

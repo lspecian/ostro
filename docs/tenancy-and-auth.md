@@ -57,7 +57,8 @@ What a caller sees depends on its principal:
   prefix in every answer. A tenant request that carries a qualified name, even with its own
   prefix, is 400 `invalid_name`.
 - A **system principal** (a token without a tenant, or the dev principal) sees every tenant
-  and uses qualified names (`acme/orders`). Plain names mean the default tenant.
+  and uses qualified names (`acme/orders`), including (for system tokens) schedule and webhook names in the
+  REST path (`/v1/schedules/acme%2Fnightly`) and body. Plain names mean the default tenant.
 
 Runs inherit the tenant of their workflow. Cron fires, webhook deliveries, on-failure hooks,
 bulk jobs and Kafka-triggered starts stay in the tenant of the schedule, webhook, hook workflow,

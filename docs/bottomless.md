@@ -12,6 +12,7 @@ P8-D5, P8-D23 in `.planning/phases/08-triggers-bottomless-observability/08-DECIS
 
 ## Config
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [backup]
 url = "s3://my-bucket/ostro/prod-1"   # or "file:///var/backups/ostro"; unset = off
@@ -38,6 +39,7 @@ Two related sections control what bottomless uploads and what the node may delet
 (keys and defaults checked against `crates/ostro-server/src/config.rs` at the Phase 8 gate,
 08-22; durations take h/m/s/ms, `d` is rejected):
 
+<!-- ostro:illustrative pseudo (configuration example, not compiled) -->
 ```toml
 [snapshots]              # local OSNP snapshots (08-09); the uploader uploads the same files
 enabled = true
