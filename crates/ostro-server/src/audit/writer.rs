@@ -651,13 +651,18 @@ impl Worker {
 
     /// `audit::writer_stall` (failpoints builds): `return` marks the writer stalled (reserves
     /// fail after `reserve_timeout`) until the failpoint is removed; `pause`/`sleep` block the
-    /// thread itself (the queue fills).
+    /// thread itself (the queue fills). `return(<s>)` stalls only the writers whose journal
+    /// directory path contains `<s>` (in-process clusters share the global failpoint table).
     #[cfg(feature = "failpoints")]
     fn stall_point(&self) {
-        fn stalled() -> bool {
-            fail::fail_point!("audit::writer_stall", |_| true);
+        let dir = self.cfg.dir.to_string_lossy().into_owned();
+        let stalled = || -> bool {
+            fail::fail_point!("audit::writer_stall", |arg: Option<String>| {
+                arg.filter(|a| !a.is_empty())
+                    .is_none_or(|a| dir.contains(&a))
+            });
             false
-        }
+        };
         while stalled() {
             self.shared.set_stalled(true);
             std::thread::sleep(Duration::from_millis(10));

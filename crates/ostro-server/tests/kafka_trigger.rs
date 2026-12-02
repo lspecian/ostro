@@ -588,6 +588,122 @@ async fn tenant_trigger_runs_in_its_tenant() {
     }
 }
 
+async fn put_tenant(s: &Phase8Server, t: ostro_meta::Tenant) {
+    use ostro_meta::{MetaCommand, MetaRecord, MetaResult};
+    let meta = s.h().meta();
+    let record = MetaRecord::Tenant(t);
+    let key = record.key();
+    let expected_version = meta.view().read(|st| st.get(&key).map(|v| v.version));
+    let r = meta
+        .propose(MetaCommand::Put {
+            key,
+            expected_version,
+            record,
+        })
+        .await
+        .expect("meta put");
+    assert!(matches!(r, MetaResult::Ok { .. }), "{r:?}");
+}
+
+/// 14-26b (TRIG-04 x SEC/DISP): a Kafka trigger in tenant `a` starts runs visible only to `a`;
+/// under `a`'s `event_rate` quota the partition pauses (lag grows) and never skips an offset;
+/// a suspension of `a` pauses it again and the resume drains the backlog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tenant_quota_and_suspension_pause_never_skip() {
+    let Some(bs) = bootstrap() else { return };
+    let kc = client(&bs).await;
+    let topic = unique("kt-quota");
+    let group = unique("g-quota");
+    create_topic(&kc, &topic, 1).await.expect("create topic");
+    let batch = |from: i64, n: i64| -> Vec<Record> {
+        (from..from + n)
+            .map(|i| json_record(&json!({"i": i}), None))
+            .collect()
+    };
+    let s = deployed(
+        vec![table(&trigger_toml(
+            "quota-a",
+            &bs,
+            &topic,
+            &group,
+            "tenant = \"a\"",
+        ))],
+        Some("a"),
+    )
+    .await;
+    let tenant = |f: &dyn Fn(&mut ostro_meta::Tenant)| {
+        let mut t = ostro_meta::Tenant {
+            id: "a".into(),
+            created_at_ms: 1,
+            ..ostro_meta::Tenant::default()
+        };
+        f(&mut t);
+        t
+    };
+    // 30 records under 5 events/s (burst 2): the partition must pause while the quota is out.
+    put_tenant(
+        &s,
+        tenant(&|t| {
+            t.event_rate = Some(ostro_meta::RateSpec {
+                limit: 5,
+                period_ms: 1000,
+                burst: 2,
+            });
+        }),
+    )
+    .await;
+    sleep(Duration::from_millis(700)).await;
+    produce(&kc, &topic, 0, &batch(0, 30), Compression::None)
+        .await
+        .expect("produce");
+    let cp = s.h().control();
+    sleep(Duration::from_millis(1500)).await;
+    let early = runs_tagged(cp.as_ref(), "ostro.kafka=quota-a", Some("a"))
+        .await
+        .len();
+    assert!(
+        early < 30,
+        "the event-rate quota did not slow the trigger ({early} runs after 1.5 s)"
+    );
+    let runs = wait_runs(cp.as_ref(), "ostro.kafka=quota-a", Some("a"), 30, LIMIT).await;
+    let map = by_offset(&runs);
+    assert_eq!(map.len(), 30, "one run per offset");
+    assert!(
+        (0..30).all(|o| map.contains_key(&(0, o))),
+        "an offset was skipped: {:?}",
+        map.keys().collect::<Vec<_>>()
+    );
+    // Visible only to a.
+    assert!(
+        runs_tagged(cp.as_ref(), "ostro.kafka=quota-a", Some("b"))
+            .await
+            .is_empty()
+    );
+
+    // Suspended: no run starts; resumed: the backlog drains.
+    put_tenant(&s, tenant(&|t| t.suspended = true)).await;
+    sleep(Duration::from_millis(700)).await;
+    produce(&kc, &topic, 0, &batch(30, 5), Compression::None)
+        .await
+        .expect("produce");
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        runs_tagged(cp.as_ref(), "ostro.kafka=quota-a", Some("a"))
+            .await
+            .len(),
+        30,
+        "a suspended tenant's trigger started runs"
+    );
+    put_tenant(&s, tenant(&|_| {})).await;
+    let runs = wait_runs(cp.as_ref(), "ostro.kafka=quota-a", Some("a"), 35, LIMIT).await;
+    let map = by_offset(&runs);
+    assert!(
+        (0..35).all(|o| map.contains_key(&(0, o))),
+        "an offset was skipped"
+    );
+    wait_committed(&kc, &group, &tps(&topic, 1), &[35]).await;
+}
+
 /// Refuses starts with 429 until `until`, then forwards (counts refusals).
 struct Throttle {
     inner: Arc<dyn ControlPlane>,

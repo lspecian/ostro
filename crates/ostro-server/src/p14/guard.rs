@@ -248,7 +248,21 @@ impl Core {
         let target = target(&req);
         stage(m, "inner");
         let out = f(Arc::clone(inner), req).await;
-        finish(ctx, permit, &p, m, target, outcome_of(out.as_ref().err())).await?;
+        let extra = out
+            .as_ref()
+            .ok()
+            .map(|o| outcome_details(o))
+            .unwrap_or_default();
+        finish(
+            ctx,
+            permit,
+            &p,
+            m,
+            target,
+            outcome_of(out.as_ref().err()),
+            extra,
+        )
+        .await?;
         tenant_scope::after(&p, m, out)
     }
 
@@ -289,9 +303,10 @@ async fn finish(
     m: Method,
     target: String,
     outcome: AuditOutcome,
+    extra: Vec<(String, String)>,
 ) -> Result<(), ApiError> {
     stage(m, "audit_after");
-    audit_hooks::after(&ctx, permit, p, m, &target, outcome).await?;
+    audit_hooks::after(&ctx, permit, p, m, &target, outcome, extra).await?;
     stage(m, "tenant_after");
     Ok(())
 }
@@ -299,6 +314,21 @@ async fn finish(
 /// The per-stage TRACE event (one callsite).
 fn stage(m: Method, stage: &'static str) {
     trace!(target: TRACE_TARGET, method = ?m, stage);
+}
+
+/// Extra audit details derived from a successful result: an upload that replaced a module
+/// (dev-ephemeral rebinding, D-P14-48) records `replaced = true` and the `previous_module`.
+fn outcome_details(out: &(dyn std::any::Any + Send)) -> Vec<(String, String)> {
+    match out.downcast_ref::<UploadModuleResult>() {
+        Some(r) if r.replaced => {
+            let mut v = vec![("replaced".to_owned(), "true".to_owned())];
+            if let Some(prev) = &r.previous_module {
+                v.push(("previous_module".to_owned(), prev.clone()));
+            }
+            v
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The audit outcome of an inner result.

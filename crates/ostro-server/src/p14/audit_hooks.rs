@@ -245,11 +245,13 @@ pub async fn after(
     m: Method,
     target: &str,
     outcome: AuditOutcome,
+    extra: Vec<(String, String)>,
 ) -> Result<(), ApiError> {
     let (Some(permit), Some(action)) = (permit, classify(m)) else {
         return Ok(());
     };
-    let ev = event(p, m, action, target, recorded_outcome(outcome));
+    let mut ev = event(p, m, action, target, recorded_outcome(outcome));
+    ev.details.extend(extra);
     let record = format!("{ev:?}");
     match permit.commit(ev).await {
         Ok(()) => Ok(()),
