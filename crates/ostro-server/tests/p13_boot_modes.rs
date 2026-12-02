@@ -428,6 +428,58 @@ async fn removed_node_refuses_to_start() {
     seed.shutdown().await.unwrap();
 }
 
+/// Campaign P13 seed 1919, fault 410: `drain` then `remove` of a joiner; the meta leader's
+/// driver finalized the drained member as Removed while the remove was between its "already
+/// Removed" check and its MemberState write, and the remove answered 412 "was removed
+/// (tombstone)". Remove is idempotent: the member becoming Removed meanwhile answers 200.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_racing_the_tombstone_is_idempotent() {
+    use std::sync::atomic::Ordering;
+
+    use ostro_server::p13::membership::{FP_REMOVE_HOLD, REMOVE_HOLDS};
+
+    let root = tmp();
+    let seed = start(seed_cfg(root.path())).await.expect("seed");
+    let j = joiner(root.path(), 2);
+    let prepared = join(&seed, &j).await.expect("join");
+    let joined = start_joined(&j, prepared.node_id).await;
+    until_active(&seed, 2).await;
+    let before = REMOVE_HOLDS.load(Ordering::SeqCst);
+    fail::cfg(FP_REMOVE_HOLD, "return").unwrap();
+    let tombstone = async {
+        let t0 = std::time::Instant::now(); // clock-exempt: test timeout
+        while REMOVE_HOLDS.load(Ordering::SeqCst) == before {
+            if t0.elapsed() > Duration::from_secs(30) {
+                fail::remove(FP_REMOVE_HOLD);
+                panic!("the remove never reached {FP_REMOVE_HOLD}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The driver's finalization, while the remove is held.
+        set_member_state(seed.meta(), 2, MEMBER_REMOVED, 1)
+            .await
+            .unwrap();
+        fail::remove(FP_REMOVE_HOLD);
+    };
+    let ((st, v), ()) = tokio::join!(
+        post(&seed, "/v1/cluster/members/2/remove", serde_json::json!({})),
+        tombstone
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        member(&v, 2).map(|m| m["state"].clone()),
+        Some("removed".into()),
+        "{v}"
+    );
+    // A second remove of the tombstoned member is a no-op as well.
+    let (st, v) = post(&seed, "/v1/cluster/members/2/remove", serde_json::json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let _ = tokio::time::timeout(Duration::from_secs(30), joined.wait()).await;
+    let _ = joined.shutdown().await;
+    seed.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn static_three_grown_to_five_restarts_without_the_grow_fail_stop() {
     let root = tmp();

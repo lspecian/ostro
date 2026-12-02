@@ -340,12 +340,57 @@ pub async fn request_drain(ctx: &P13Ctx, id: u64) -> Result<ClusterStatus, ApiEr
     super::status::status(ctx).await
 }
 
+/// Failpoint (`member::remove_hold`): while set to `return`, a remove that passed its
+/// "already Removed" check waits before its probes, guards and MemberState write: the window
+/// in which the meta leader's driver finalizes a drained member as Removed.
+pub const FP_REMOVE_HOLD: &str = "member::remove_hold";
+
+/// Removes that reached [`FP_REMOVE_HOLD`] while it was set (test probe).
+#[cfg(feature = "failpoints")]
+pub static REMOVE_HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Hold a remove at [`FP_REMOVE_HOLD`] until the failpoint is removed (failpoints build only).
+#[cfg(feature = "failpoints")]
+async fn remove_hold() {
+    if fail::eval(FP_REMOVE_HOLD, |_| ()).is_none() {
+        return;
+    }
+    REMOVE_HOLDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    while fail::eval(FP_REMOVE_HOLD, |_| ()).is_some() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(not(feature = "failpoints"))]
+async fn remove_hold() {}
+
 /// `POST /v1/cluster/members/{id}/remove`: quorum-checked; Draining, or Removed directly with
-/// `force` on a dead node.
+/// `force` on a dead node. Idempotent: a member that is Removed answers 200 with the status,
+/// also when it became Removed while this request ran (the driver finalizes a Draining member
+/// that holds no replica on its own, so a remove right after a drain races with it; the
+/// conditional MemberState write then sees the tombstone).
 pub async fn request_remove(ctx: &P13Ctx, id: u64, force: bool) -> Result<ClusterStatus, ApiError> {
+    match request_remove_once(ctx, id, force).await {
+        Err(_) if matches!(member_state(ctx, id), Ok(MEMBER_REMOVED)) => {
+            info!(
+                node = id,
+                "removal requested: the member became Removed meanwhile (done)"
+            );
+            super::status::status(ctx).await
+        }
+        r => r,
+    }
+}
+
+async fn request_remove_once(
+    ctx: &P13Ctx,
+    id: u64,
+    force: bool,
+) -> Result<ClusterStatus, ApiError> {
     if member_state(ctx, id)? == MEMBER_REMOVED {
         return super::status::status(ctx).await;
     }
+    remove_hold().await;
     let live = live_now(ctx, id).await;
     voter_guards(ctx, id, &live)?;
     let st = ctx.meta.raft_detail();
