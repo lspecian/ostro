@@ -271,6 +271,14 @@ check_failpoints() {
   # 12-18: a pending or non-biting replication mutant fails the suites (CLUS-01).
   for c in "${FAILPOINT_CRATES[@]}"; do
     fp_selected "$c" || { echo "failpoint suite $c: not in group"; continue; }
+    # The ostro-repl-conformance suite runs the tier-C process tests (process_smoke) against
+    # target/failpoints/debug/ostro whenever that file exists (`failpoint_bin()` checks
+    # existence only). On a warm checkout it is the binary of an earlier commit until the
+    # "Phase 13 tier C" step rebuilds it, so a config field added since then fails the
+    # node start with `unknown field`. Rebuild it first (a no-op when it is current).
+    if [[ "$c" == "ostro-repl-conformance" ]]; then
+      cargo build -p ostro --features failpoints --target-dir target/failpoints --locked || return 1
+    fi
     mapfile -t cmd < <(failpoint_test_cmd "$c")
     OSTRO_REPL_REQUIRE_ALL=1 "${cmd[@]}" || return 1
   done
