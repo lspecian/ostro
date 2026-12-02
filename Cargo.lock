@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "ostro"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "clap",
@@ -3318,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-api"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-backup"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "fail",
@@ -3367,7 +3367,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-blob"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "fail",
  "sha2 0.11.1",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-bridge"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-build"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "flate2",
@@ -3443,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-cli"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3465,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-client"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3481,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-cluster"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "fail",
@@ -3515,7 +3515,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-conformance"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ostro-api",
  "ostro-engine",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-crashtest"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-engine"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3586,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-fuzz-targets"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "arbitrary",
  "ostro-api",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-jepsen"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "ostro-client",
@@ -3629,7 +3629,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-kafka"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-log"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "fail",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-meta"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "fail",
  "ostro-raft-driver",
@@ -3689,7 +3689,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-objstore"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-partition"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3741,7 +3741,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-proto"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "prost",
  "protox",
@@ -3798,7 +3798,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-repl-conformance"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "fail",
@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-server"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3902,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-testkit"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3919,7 +3919,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-triggers"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "croner",
@@ -3935,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-types"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytes",
  "crc32c",
@@ -3951,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-ui"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "askama",
  "axum",
@@ -3987,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-witcheck"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "sha2 0.11.1",
  "wit-component",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-worker"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-trait",
  "config",
@@ -4023,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "ostro-worker-proto"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ostro-engine",
  "ostro-types",

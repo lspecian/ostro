@@ -1,0 +1,74 @@
+# Changelog
+
+## 1.0.0-rc.1 (release candidate, local tag; not published)
+
+First 1.0 release candidate. Everything that can be proven on a developer machine and on
+the dedicated CI machine is proven; the human acceptance paths that remain open before
+1.0.0 are listed in [docs/release-checklist.md](docs/release-checklist.md).
+
+### Storage and engine
+- Durable partition log with a deterministic state machine, snapshots and rebuild
+  ([docs/storage-format.md](docs/storage-format.md), [docs/snapshot-format.md](docs/snapshot-format.md)).
+  Storage format v0.1 and the WIT package `ostro:runtime@0.1.0` are frozen (additive changes only).
+- Wasm component engine on Wasmtime with fuel and epoch limits, a pooled allocator and AOT
+  caching ([docs/limits.md](docs/limits.md)).
+
+### Workflow semantics, effects and workers
+- Durable runs: journal, replay, determinism, timers, signals, children, sagas
+  ([docs/workflow-semantics.md](docs/workflow-semantics.md), [docs/determinism.md](docs/determinism.md),
+  [docs/replay.md](docs/replay.md)).
+- Effect connectors: HTTP, SQL, object storage, secrets, egress controls
+  ([docs/connectors.md](docs/connectors.md), [docs/secrets.md](docs/secrets.md),
+  [docs/security-egress.md](docs/security-egress.md)).
+- Remote workers with leases and fencing ([docs/workers.md](docs/workers.md)).
+
+### Triggers
+- Cron schedules, webhooks and the Kafka trigger with TLS and SASL PLAIN/SCRAM, consumer-side
+  only, `read_committed`, per-partition offsets stored in Ostro
+  ([docs/cron.md](docs/cron.md), [docs/webhooks.md](docs/webhooks.md),
+  [docs/kafka-triggers.md](docs/kafka-triggers.md)).
+
+### Cluster, backup and upgrades
+- Replicated partitions (RF 1/3/5) on a Raft metadata group, ISR replication, leader
+  failover, controlled shutdown, rolling upgrades with feature levels
+  ([docs/replication.md](docs/replication.md), [docs/cluster-operations.md](docs/cluster-operations.md),
+  [docs/upgrade-runbook.md](docs/upgrade-runbook.md), [docs/compat.md](docs/compat.md)).
+- Bottomless backup to object storage and whole-cluster restore to a consistent cut
+  ([docs/bottomless.md](docs/bottomless.md), [docs/cluster-restore.md](docs/cluster-restore.md)).
+
+### Tenancy and security
+- Tenants with quotas, suspension and per-tenant fairness; token authentication with scopes;
+  an audit log with a verifiable chain; TLS everywhere
+  ([docs/tenancy-and-auth.md](docs/tenancy-and-auth.md), [docs/audit.md](docs/audit.md),
+  [docs/tls.md](docs/tls.md), [docs/security-model.md](docs/security-model.md),
+  [docs/security/threat-model.md](docs/security/threat-model.md)).
+- 15 fuzz targets (corpus replay in CI, smoke in CI, nightly runs), Jepsen-style fault
+  injection with a checker, and a soak driver
+  ([docs/security/fuzzing.md](docs/security/fuzzing.md), [docs/testing.md](docs/testing.md),
+  [docs/soak.md](docs/soak.md)).
+- Found and fixed during the hardening phase: a deploy-time denial of service in module
+  calibration (unbounded fuel), and a dev-ephemeral replacement audit entry without the
+  replaced details.
+
+### Observability, SDKs, CLI and UI
+- Metrics, tracing and logs ([docs/observability.md](docs/observability.md), [docs/metrics.md](docs/metrics.md)).
+- Rust, Python and TypeScript SDKs and clients; Go client; the `ostro` CLI with stable JSON
+  output ([docs/cli-json.md](docs/cli-json.md), [docs/sdk-builds.md](docs/sdk-builds.md)).
+- Embedded web UI ([docs/ui.md](docs/ui.md)).
+
+### Distribution
+- Static musl binary (below the 70 MB limit in `scripts/binary-size-limit`), install script with
+  checksum and minisign verification, a FROM scratch OCI image built without Docker, a Helm
+  chart with KEDA examples ([docs/install.md](docs/install.md), [docs/kubernetes.md](docs/kubernetes.md),
+  [docs/binary-size.md](docs/binary-size.md)).
+
+### Known limitations
+- Per-node tenant shares are approximate (D-P14-15): a three-node cluster measured about a 0.64
+  share for a 3:1 weight, against an ideal 0.75. Whether to investigate before 1.0 is open.
+- Cron fires due during a tenant suspension are dropped, not caught up
+  ([docs/tenancy-and-auth.md](docs/tenancy-and-auth.md)).
+- Restore-with-auth is not covered by the process harness.
+- The harness does not test lease safety under real clock drift; only the node's injected
+  clock is skewed.
+- Not yet run on a quiet machine: Jepsen gate (2 x 30 min), fuzz 60 s x 15, benchmarks with
+  enforcement, the 7-day soak. See the release checklist.
