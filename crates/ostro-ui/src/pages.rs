@@ -140,7 +140,7 @@ impl IntoResponse for UiError {
                 status.as_u16(),
                 status.canonical_reason().unwrap_or("Error")
             ),
-            csrf: String::new(),
+            csrf: crate::auth::request_csrf(),
             nav: "",
             message,
         };

@@ -67,7 +67,7 @@
 //! valid session is a 303 to `/ui/login`; an htmx or mutating request is a 401 carrying
 //! `HX-Redirect: /ui/login`.
 //!
-//! Every route sits behind [`security::guard`] (Host / `:authority` allowlist, security
+//! Every route sits behind `security::guard` (Host / `:authority` allowlist, security
 //! headers, D-P11-15).
 
 use std::net::SocketAddr;

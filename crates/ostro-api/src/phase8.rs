@@ -174,7 +174,26 @@ pub fn traceparent_header(headers: &HeaderMap) -> Result<Option<&str>, ApiError>
 }
 
 /// `[A-Za-z0-9_.-]{1,128}`.
+///
+/// Phase 14 (14-26): a system-scope API token (`tenant = None`; never the dev principal of `[auth] mode =
+/// "none"`, which has no tenants, nor the server's own `/hooks` delivery principal, which takes a qualified name only through `/hooks/{tenant}/{name}`) addresses a
+/// tenant's schedule or webhook by its qualified name `<tenant>/<name>`; each half must be a
+/// plain name. Tenant principals never see or send qualified names (the tenant scope layer
+/// rejects `/` for them).
 pub fn validate_resource_name(kind: &str, name: &str) -> Result<(), ApiError> {
+    if matches!(kind, "schedule" | "webhook")
+        && let Some((t, n)) = name.split_once('/')
+    {
+        let p = crate::auth::current();
+        if p.kind == crate::auth::PrincipalKind::Token && p.is_system_scope() {
+            validate_plain_name(kind, t)?;
+            return validate_plain_name(kind, n);
+        }
+    }
+    validate_plain_name(kind, name)
+}
+
+fn validate_plain_name(kind: &str, name: &str) -> Result<(), ApiError> {
     if name.is_empty() || name.len() > MAX_RESOURCE_NAME_LEN {
         return Err(ApiError::invalid_argument(format!(
             "{kind} name must be 1..={MAX_RESOURCE_NAME_LEN} characters"

@@ -179,6 +179,35 @@ pub fn read_stored_ca(ctx: &P13Ctx) -> Result<Option<StoredCa>, ApiError> {
         .map_err(|e| ApiError::unavailable(e.to_string()))
 }
 
+/// 14-26: a node whose `[cluster.tls] ca_cert_file` names a CA other than the one stored in
+/// metadata can never be trusted by (or trust) the cluster; its joins would only time out with
+/// "metadata raft did not elect a leader". `Ok(true)` once checked (match, or nothing to
+/// compare), `Ok(false)` while no CA is stored yet, `Err(message)` on a mismatch.
+pub fn check_configured_ca(ctx: &P13Ctx) -> Result<bool, String> {
+    let Some(path) = ctx.cfg.cluster.tls.ca_cert_file.as_ref() else {
+        return Ok(true);
+    };
+    let Ok(Some(stored)) = read_stored_ca(ctx) else {
+        return Ok(false);
+    };
+    let Ok(pem) = std::fs::read_to_string(path) else {
+        return Ok(true);
+    };
+    let Ok(der) = CertificateDer::from_pem_slice(pem.as_bytes()) else {
+        return Ok(true);
+    };
+    let configured = sha256_fingerprint(&der);
+    match stored.ca_hash() {
+        Some(h) if h != configured => Err(format!(
+            "[cluster.tls] ca_cert_file {} ({configured}) is not the cluster CA stored in \
+             metadata ({h}); this node would be rejected by its peers. Use the CA files of the \
+             cluster this node joins, or remove the setting",
+            path.display()
+        )),
+        _ => Ok(true),
+    }
+}
+
 /// Store this node's CA (`<data>/tls/ca.{crt,key}`) as `__ostro/cluster-ca` if absent
 /// (create-only, never overwrite), sealed when an operator sealing key is configured. A
 /// node without a CA key stores nothing.

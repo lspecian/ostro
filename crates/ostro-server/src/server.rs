@@ -85,7 +85,7 @@
 //! `Node::open`; [`p14::attach`] on the control plane (upload / version / activation gates,
 //! per-tenant registration, ingress admission); [`p14::authenticator`] into `ApiConfig`;
 //! inside `p11::wire` [`p14::fill_extensions`] (before the Phase 13 slot routing) and
-//! [`p14::wrap_ingress`] for REST, gRPC and `/ui` (with [`p14::ui_auth`] and
+//! [`p14::wrap_ingress`] for REST, gRPC and `/ui` (with [`fn@p14::ui_auth`] and
 //! [`p14::ui_scope_layer`]) while every in-process consumer keeps the routed instance;
 //! [`p14::start`] after [`p13::start`]; [`p14::start_triggers`] once the server runs (the
 //! routed instance and the node's roles, like the Phase 8 drivers; an error shuts the

@@ -2,10 +2,10 @@
 //!
 //! Pages need the `read` scope; actions, bulk, rerun and DLQ need `operate`. Phase 11
 //! enforces nothing: [`AllowAll`] grants every scope. Phase 14 (14-21) supplies a real
-//! [`UiAuth`] (bearer -> session cookie via `POST /ui/login`, see [`crate::login`]).
+//! [`UiAuth`] (bearer -> session cookie via `POST /ui/login`, see `crate::login`).
 //!
 //! The router resolves the principal once per request (`viewer` middleware): the result
-//! rides in the request extensions for the [`Reader`] / [`Operator`] extractors, and a
+//! rides in the request extensions for the `Reader` / `Operator` extractors, and a
 //! task-local lets the layout show who is signed in and hide the forms a read-only
 //! principal cannot use (the server still enforces every scope).
 
@@ -183,6 +183,15 @@ pub(crate) struct Resolved(pub(crate) Result<UiPrincipal, UiReject>);
 tokio::task_local! {
     /// The principal of the `/ui` request being rendered (`None`: refused).
     static VIEWER: Option<UiPrincipal>;
+    /// The request's existing `ostro_csrf` cookie token (empty when none): error pages reuse
+    /// it so their "Sign out" form passes the CSRF check (14-26).
+    static REQUEST_CSRF: String;
+}
+
+/// The CSRF token of the request being rendered, for pages built outside a handler (the
+/// error page); empty outside a request or without a cookie.
+pub(crate) fn request_csrf() -> String {
+    REQUEST_CSRF.try_with(Clone::clone).unwrap_or_default()
 }
 
 /// Resolve the principal once and run the rest of the request with it as the viewer.
@@ -194,9 +203,13 @@ pub(crate) async fn viewer(
     let (mut parts, body) = req.into_parts();
     let res = state.deps.auth.principal(&parts);
     let shown = res.as_ref().ok().cloned();
+    let csrf = crate::security::cookie_token(&parts.headers).unwrap_or_default();
     parts.extensions.insert(Resolved(res));
-    VIEWER
-        .scope(shown, next.run(Request::from_parts(parts, body)))
+    REQUEST_CSRF
+        .scope(
+            csrf,
+            VIEWER.scope(shown, next.run(Request::from_parts(parts, body))),
+        )
         .await
 }
 

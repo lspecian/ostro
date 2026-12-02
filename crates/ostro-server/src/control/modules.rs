@@ -19,7 +19,7 @@
 //!    `409` too: bindings are write-once (research Pitfall 6). Nothing is stored then.
 //!    14-28 (D-P14-48): the one exception is `ostro dev --ephemeral` (dev profile AND
 //!    `node.ephemeral`): a changed module under an existing `(name, version)` rebinds it
-//!    ([`rebind_dev`], after the module record is stored); runs already started keep
+//!    (`rebind_dev`, after the module record is stored); runs already started keep
 //!    their pinned module, new runs use the new one.
 //!    Phase 13 (13-14, ENG-10, D-P13-17): validation runs `linker_set::select` (13-07) and
 //!    the selection comes back as `Prepared.wit` (WIT line, minimum feature level).

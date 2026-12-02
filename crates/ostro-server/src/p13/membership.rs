@@ -135,10 +135,20 @@ pub fn start(ctx: &Arc<P13Ctx>, stop: CancellationToken) -> Vec<JoinHandle<()>> 
         let mut raft = meta.raft().subscribe();
         let mut applied = meta.view().subscribe();
         let mut was_leader = false;
+        let mut ca_checked = false;
         loop {
             let Some(ctx) = weak.upgrade() else {
                 return;
             };
+            if !ca_checked {
+                match super::join::check_configured_ca(&ctx) {
+                    Ok(done) => ca_checked = done,
+                    Err(msg) => {
+                        ctx.fatal(msg);
+                        return;
+                    }
+                }
+            }
             let leader = ctx.meta.is_leader();
             if leader && !was_leader {
                 if let Err(e) = super::join::ensure_cluster_ca(&ctx).await {

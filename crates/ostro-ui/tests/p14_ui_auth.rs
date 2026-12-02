@@ -374,6 +374,13 @@ async fn layout_shows_the_principal_and_hides_forms_from_readers() {
     .await;
     assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
     assert!(resp.body.contains("missing scope"), "{}", resp.body);
+    // 14-26: the error page's sign-out form carries the request's CSRF token.
+    assert!(
+        resp.body
+            .contains(&format!(r#"name="csrf" value="{TOKEN}""#)),
+        "error page without a CSRF token: {}",
+        resp.body
+    );
     let after = ui.cp.get_run(s.running.clone()).await.expect("run").status;
     assert_eq!(before, after, "the run is unchanged");
     // The stylesheet carries the readonly rule.

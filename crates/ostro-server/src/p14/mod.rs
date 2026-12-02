@@ -16,7 +16,7 @@
 //! | `server.rs`, `ApiConfig` | [`authenticator`] | `authn::authenticator` (14-03) |
 //! | `server.rs` → `p11::wire`, before the Phase 13 routing of the slots | [`fill_extensions`] | `tenants_api`/`tokens_api` (14-17), `audit_api` (14-18), `security_api` (14-19) |
 //! | `server.rs` → `p11::wire`, the REST/gRPC/UI construction | [`wrap_ingress`] (REST, gRPC and `/ui` get [`Guarded`]; in-process consumers keep the routed instances) | `guard::wrap` (14-03) |
-//! | `server.rs` → `p11::wire`, the UI router | [`ui_auth`], [`ui_scope_layer`] | `ui_auth` (14-21) |
+//! | `server.rs` → `p11::wire`, the UI router | [`fn@ui_auth`], [`ui_scope_layer`] | `ui_auth` (14-21) |
 //! | `server.rs`, after `p13::start` | [`start`] | audit writer (14-04), bootstrap (14-03), reseal (14-19), quota view (14-06) |
 //! | `server.rs`, after the API is served (the routed, unguarded instance and the node's roles, like the Phase 8 cron/webhook drivers) | [`start_triggers`] | `kafka::start` (14-32) |
 //! | `server.rs`, first in `ServerHandle::shutdown` (before `p13::before_shutdown`) | [`before_shutdown`] | audit + coalescer flush (14-04 / 14-18) |
