@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-FORBIDDEN_RE='(^|[[:space:]─])(chronik[A-Za-z0-9_-]*|tokio-uring|prometheus) v[0-9]'
+FORBIDDEN_RE='(^|[[:space:]─])(chronik[A-Za-z0-9_-]*|tokio-uring|prometheus|sigstore[A-Za-z0-9_-]*|openssl|openssl-sys|librdkafka[A-Za-z0-9_-]*|rdkafka|rdkafka-sys|lz4-sys|zstd-sys|notify|chrono|bincode) v[0-9]'
 
 # forbidden_hits: reads `cargo tree` lines on stdin, prints the forbidden ones (none = empty).
 forbidden_hits() {
@@ -27,12 +27,23 @@ self_test() {
     '│   │   └── metrics-exporter-prometheus v0.18.3 (*)'
     'metrics-exporter-prometheus v0.18.3'
     '├── tokio v1.54.0'
+    '├── notify-types v2.0.0'
+    '├── chrono-tz v0.10.0'
+    '├── zstd v0.13.0'
   )
   local -a fail=(
     '├── prometheus v0.13.4'
     'prometheus v0.14.0'
     '│   └── chronik-storage v0.1.0'
     '└── tokio-uring v0.5.0'
+    '├── sigstore v0.12.0'
+    '│   └── rdkafka-sys v4.9.0'
+    '├── openssl-sys v0.9.100'
+    '├── lz4-sys v1.11.1'
+    '├── zstd-sys v2.0.15'
+    '└── notify v8.0.0'
+    '├── chrono v0.4.41'
+    '├── bincode v1.3.3'
   )
   for line in "${pass[@]}"; do
     hits="$(printf '%s\n' "$line" | forbidden_hits)"
@@ -65,7 +76,7 @@ check_tree() {
     echo "$hits"
     return 1
   fi
-  echo "no chronik / tokio-uring / prometheus in cargo tree"
+  echo "no chronik / tokio-uring / prometheus / sigstore / openssl / rdkafka / lz4-sys / zstd-sys / notify / chrono / bincode in cargo tree"
 }
 
 case "${1:-}" in

@@ -3,7 +3,7 @@
 #
 #   ostro auth token create --name keda --scope read --system
 #
-# PLACEHOLDER ONLY: replace the value before applying (or create the Secret with kubectl
+# PLACEHOLDER ONLY: replace the value before applying (or create the Secret with your cluster CLI
 # and drop it from this file). Never commit a real bearer.
 apiVersion: v1
 kind: Secret

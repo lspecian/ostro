@@ -2,11 +2,16 @@
 # Local CI gate: mirrors .github/workflows/ci.yml (lint job + linux-x86_64-musl leg).
 #
 # Usage: bash scripts/ci-local.sh [--no-musl] [--no-musl-test] [--no-polyglot] [--no-go]
+#                                [--no-fuzz] [--no-jepsen] [--no-test-services]
 #   --no-musl       skip the cargo-zigbuild x86_64 musl leg entirely
 #   --no-musl-test  build the musl release binary but skip `cargo-zigbuild test`
 #   --no-polyglot   skip the Python/TypeScript SDK + polyglot conformance block (SKIP rows)
 #                   (also the Python/TS client tests and the ostro-build polyglot step, 10-02)
 #   --no-go         skip the Go client tests (clients/go, 10-02); otherwise Go must be on PATH
+#   --no-fuzz       skip the fuzz smoke step (14-07; 30 s per target on the pinned nightly)
+#   --no-jepsen     skip the Jepsen smoke step (14-22; 180 s)
+#   --no-test-services  do not start the loopback SeaweedFS + Kafka (scripts/test-services.sh);
+#                   the legs that need them are recorded as SKIP rows (14-27, D-P14-44/46)
 #
 # Requires: rustup toolchain from rust-toolchain.toml, cargo-deny 0.21.0, jq,
 # cargo-zigbuild 0.24.1 + zig 0.17.1 (on PATH or via `pip install ziglang`).
@@ -41,13 +46,19 @@ RUN_MUSL=1
 RUN_MUSL_TEST=1
 RUN_POLYGLOT=1
 RUN_GO=1
+RUN_FUZZ=1
+RUN_JEPSEN=1
+RUN_TEST_SERVICES=1
 for arg in "$@"; do
   case "$arg" in
     --no-musl) RUN_MUSL=0 ;;
     --no-musl-test) RUN_MUSL_TEST=0 ;;
     --no-polyglot) RUN_POLYGLOT=0 ;;
     --no-go) RUN_GO=0 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --no-fuzz) RUN_FUZZ=0 ;;
+    --no-jepsen) RUN_JEPSEN=0 ;;
+    --no-test-services) RUN_TEST_SERVICES=0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -67,7 +78,7 @@ MUSL_TARGET="x86_64-unknown-linux-musl"
 # (09-08's child:: failpoints). 13-20 appends the Phase 13 server failpoint targets:
 # p13_boot_modes (13-09 member:: crash points), p13_module_gc (13-15 gc::mutant::single_scan
 # bites) and p13_promote (13-16 member::init_after_ca).
-FAILPOINT_CRATES=(ostro-wal ostro-blob ostro-log ostro-partition ostro-crashtest ostro-meta ostro-engine:aot_failpoints ostro-server:failpoints_phase5 ostro-backup ostro-bridge ostro:fx_redrive ostro:fx_sql_crash ostro-worker ostro-cluster ostro-repl-conformance ostro-server:children_failpoints ostro-server:rerun_rearm ostro-server:dlq_api ostro-server:bulk_ops ostro:ops_kill ostro-server:p13_boot_modes ostro-server:p13_module_gc ostro-server:p13_promote ostro-server:audit_journal ostro-server:audit_log)
+FAILPOINT_CRATES=(ostro-wal ostro-blob ostro-log ostro-partition ostro-crashtest ostro-meta ostro-engine:aot_failpoints ostro-server:failpoints_phase5 ostro-backup ostro-bridge ostro:fx_redrive ostro:fx_sql_crash ostro-worker ostro-cluster ostro-repl-conformance ostro-server:children_failpoints ostro-server:rerun_rearm ostro-server:dlq_api ostro-server:bulk_ops ostro:ops_kill ostro-server:p13_boot_modes ostro-server:p13_module_gc ostro-server:p13_promote ostro-server:audit_journal ostro-server:audit_log ostro-server:p14_test_hooks)
 # Crates linted with `--features failpoints` that have no failpoint suite of their own
 # (the `ostro` binary forwards the feature to ostro-server; plan 05-18).
 FAILPOINT_LINT_ONLY=(ostro)
@@ -298,8 +309,8 @@ check_repl_mutants() {
   echo "${bites} mutant bites, none pending"
 }
 
-# Phase 13 mutant matrix (13-18, D-P13-25): every one of the eight mutants must bite
-# (>= 8 "FAILED as expected" lines) and none may be skipped.
+# Phase 13 mutant matrix (13-18, D-P13-25; + 14-33 readd_stale_progress): every one of the
+# nine mutants must bite (>= 9 "FAILED as expected" lines) and none may be skipped.
 # Keep in sync with the "Phase 13 mutant matrix" step of .github/workflows/ci.yml.
 check_p13_mutants() {
   local out bites
@@ -307,7 +318,7 @@ check_p13_mutants() {
   grep -E 'MUTANT |test result' <<<"$out" || true
   grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out" || { echo "the P13 mutant matrix ran no test"; return 1; }
   bites="$(grep -c 'FAILED as expected' <<<"$out" || true)"
-  if [[ "$bites" -lt 8 ]]; then echo "only ${bites} P13 mutant bites (need >= 8)"; return 1; fi
+  if [[ "$bites" -lt 9 ]]; then echo "only ${bites} P13 mutant bites (need >= 9)"; return 1; fi
   if grep -q 'SKIP' <<<"$out"; then echo "a P13 mutant was skipped"; return 1; fi
   echo "${bites} P13 mutant bites, none skipped"
 }
@@ -334,6 +345,8 @@ check_p13_gates() {
 # OSTRO_PREV_BIN) and a 50-fault Phase 13 campaign, on real `ostro` failpoint processes.
 # Keep in sync with the "Phase 13 tier C (multi-process)" step of .github/workflows/ci.yml.
 # The gate campaign (>= 10,000 faults, 4 h time box) is run by hand: OSTRO_CAMPAIGN_FAULTS=10000.
+# 14-33: `--test process_shutdown -- --ignored` also runs controlled_shutdown_followed_partition_stall
+# (OSTRO_SHUTDOWN_STALL_REPEATS, default 20; ~3.5 min).
 P13_TIER_C_TESTS=(process_promotion process_rolling_upgrade process_ryw process_downgrade process_shutdown upgrade_from_prev cluster_campaign_p13)
 check_p13_tier_c() {
   local t
@@ -342,6 +355,113 @@ check_p13_tier_c() {
     OSTRO_P13_REPORT_DIR="${OSTRO_P13_REPORT_DIR:-$ROOT/target/p13-reports}" OSTRO_UPGRADE_ITERS=3 OSTRO_CAMPAIGN_FAULTS=50 \
       cargo test --release -p ostro-repl-conformance --features failpoints --locked --test "$t" -- --ignored --test-threads=1 --nocapture || return 1
   done
+}
+
+# ---- Phase 14 gate (14-27) -------------------------------------------------------------
+# Phase 14 grep gates (scripts/p14-grep-gates.sh: no CC0/notify exception, no S3 test server
+# other than SeaweedFS, test endpoints only behind failpoints, no cluster CLI in scripts or
+# chart files), the forbidden crates (check_forbidden_crates: sigstore, openssl, rdkafka,
+# lz4-sys, zstd-sys, notify, chrono, bincode ...) and the strict clock gate (the Phase 10
+# CLOCK_GATE plus crates/ostro-bridge/src). Shared with the "Phase 14 grep gates" step of the
+# lint job in .github/workflows/ci.yml.
+check_p14_gates() {
+  bash scripts/p14-grep-gates.sh || return 1
+  local hits
+  hits=$(grep -rnE "SystemTime::now\(|SystemClock\b|Instant::now\(" crates/ostro-server/src crates/ostro-partition/src crates/ostro-bridge/src $(ls -d crates/ostro-backup/src crates/ostro-triggers/src crates/ostro-objstore/src 2>/dev/null) | grep -v "crates/ostro-partition/src/clock.rs" | grep -v "crates/ostro-server/src/devclock.rs" | grep -v "clock-exempt:" || true)
+  if [[ -n "$hits" ]]; then echo "strict clock gate:"; echo "$hits"; return 1; fi
+  echo "strict clock gate: clean"
+}
+
+# Fuzz smoke (14-07): 30 s per target on the dated nightly of fuzz/rust-toolchain.toml. A
+# missing nightly is a visible SKIP row with the install command, never a silent pass.
+check_fuzz_smoke() {
+  OSTRO_FUZZ_SECS=30 bash scripts/fuzz-smoke.sh
+}
+fuzz_nightly_present() {
+  local ch
+  ch="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' fuzz/rust-toolchain.toml)"
+  [[ -n "$ch" ]] && rustup toolchain list 2>/dev/null | grep -q "^${ch}"
+}
+
+check_helm() { bash scripts/helm-check.sh; }
+check_docs() { bash scripts/docs-check.sh; }
+
+# 14-11/14-12 (DIST-01): reproducible release tarballs + install.sh against a local server,
+# then the FROM scratch image (OCI layout, verified). musl leg only: the musl release build
+# of the step above is shared through the cargo target dir.
+check_release_dry_run() {
+  bash scripts/release-dry-run.sh --target "$MUSL_TARGET" && bash scripts/test-install.sh
+}
+check_image() { bash scripts/build-image.sh; }
+
+# 14-22 (QA-05): 3 real processes behind the chaos proxy, auth + audit on, every fault class.
+check_jepsen_smoke() { bash scripts/jepsen-run.sh smoke; }
+
+# Loopback SeaweedFS + Apache Kafka (14-01b, D-P14-44/46) without Docker. Started once, before
+# `cargo test`, so the Phase 6/8 S3 legs and the Kafka legs run; stopped by the EXIT trap. A
+# failed start is a FAIL row. Nothing is started when OSTRO_TEST_S3_URL and
+# OSTRO_TEST_KAFKA_BOOTSTRAP are both already set (CI exports them, or .ostro-test-env).
+TEST_SERVICES_STARTED=0
+stop_test_services() {
+  if [[ "$TEST_SERVICES_STARTED" -eq 1 ]]; then
+    TEST_SERVICES_STARTED=0
+    bash "$ROOT/scripts/test-services.sh" stop || true
+  fi
+}
+trap stop_test_services EXIT
+start_test_services() {
+  if [[ -n "${OSTRO_TEST_S3_URL:-}" && -n "${OSTRO_TEST_KAFKA_BOOTSTRAP:-}" ]]; then
+    echo "OSTRO_TEST_S3_URL and OSTRO_TEST_KAFKA_BOOTSTRAP already set: not starting services"
+    return 0
+  fi
+  bash scripts/fetch-tools.sh weed kafka jre >/dev/null || return 1
+  TEST_SERVICES_STARTED=1
+  bash scripts/test-services.sh start s3 kafka || return 1
+  eval "$(bash scripts/test-services.sh env)"
+  [[ -n "${OSTRO_TEST_S3_URL:-}" && -n "${OSTRO_TEST_KAFKA_BOOTSTRAP:-}" ]] || { echo "test services did not export their endpoints"; return 1; }
+}
+
+# run_no_skip <label> <cmd...>: the command must pass with at least one passed test and
+# without a "SKIP:" line (a leg that needs the test services must really run).
+run_no_skip() {
+  local label="$1" out rc=0; shift
+  echo "-- ${label}"
+  out="$("$@" 2>&1)" || rc=$?
+  tail -n 6 <<<"$out"
+  if [[ "$rc" -ne 0 ]]; then echo "$out"; echo "${label}: FAILED (${rc})"; return 1; fi
+  grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out" || { echo "${label}: ran no test"; return 1; }
+  if grep -q 'SKIP:' <<<"$out"; then grep 'SKIP:' <<<"$out"; echo "${label}: skipped (the test service must be up)"; return 1; fi
+}
+
+# 14-31/14-32/14-34 (TRIG-04): the Kafka client against the Kafka 4.1 test broker (TLS + SASL,
+# read path), the Kafka trigger (including the tenant quota/suspension pause test), the leader
+# failover leg and the crash loop (5 iterations; the gate runs 20).
+# Keep in sync with the "Kafka legs" step of .github/workflows/ci.yml.
+check_kafka_legs() {
+  local rc=0 fpbin="$ROOT/target/failpoints/debug/ostro"
+  [[ -n "${OSTRO_TEST_KAFKA_BOOTSTRAP:-}" ]] || { echo "OSTRO_TEST_KAFKA_BOOTSTRAP unset"; return 1; }
+  run_no_skip "ostro-kafka broker_auth" cargo test -p ostro-kafka --locked --test broker_auth -- --test-threads=1 --nocapture || rc=1
+  run_no_skip "ostro-kafka broker" cargo test -p ostro-kafka --locked --features testkit --test broker -- --test-threads=1 --nocapture || rc=1
+  run_no_skip "ostro-server kafka_trigger" cargo test -p ostro-server --locked --features kafka --test kafka_trigger -- --test-threads=1 --nocapture || rc=1
+  cargo build -p ostro --features failpoints --target-dir target/failpoints --locked || return 1
+  run_no_skip "kafka_failover" env OSTRO_FAILPOINT_BIN="$fpbin" cargo test -p ostro-repl-conformance --locked --test kafka_failover -- --test-threads=1 || rc=1
+  run_no_skip "kafka_crash (5 iterations)" env OSTRO_KAFKA_CRASH_ITERS=5 cargo test -p ostro --locked --features failpoints --test kafka_crash -- --ignored --test-threads=1 || rc=1
+  return $rc
+}
+
+# 14-30 (BACK-05): whole-cluster restore, tier C, file:// + SeaweedFS (test-services.sh).
+# Keep in sync with the "whole-cluster restore" step of .github/workflows/ci.yml.
+check_cluster_restore() {
+  local out rc=0
+  [[ -n "${OSTRO_TEST_S3_URL:-}" ]] || { echo "OSTRO_TEST_S3_URL unset"; return 1; }
+  cargo build -p ostro --features failpoints --target-dir target/failpoints --locked || return 1
+  out="$(OSTRO_P13_REPORT_DIR="${OSTRO_P13_REPORT_DIR:-$ROOT/target/p13-reports}" \
+    cargo test --release -p ostro-repl-conformance --features failpoints --locked \
+      --test process_cluster_restore -- --ignored --test-threads=1 --nocapture 2>&1)" || rc=$?
+  echo "$out"
+  [[ "$rc" -eq 0 ]] || return 1
+  grep -Eq 'test result: ok\. 2 passed' <<<"$out" || { echo "process_cluster_restore: expected 2 passed"; return 1; }
+  if grep -q 'SKIP:' <<<"$out"; then echo "process_cluster_restore skipped"; return 1; fi
 }
 
 # Rust guest SDK (plan 04-20): a separate cargo workspace (sdks/rust, no committed lock,
@@ -692,6 +812,11 @@ external_services() {
 
 step "toolchain 1.100.0" check_toolchain
 step "cargo fmt --check" cargo fmt --all --check
+if [[ "$RUN_TEST_SERVICES" -eq 1 ]]; then
+  step "test services (SeaweedFS + Kafka)" start_test_services
+else
+  skip "test services (SeaweedFS + Kafka)" "--no-test-services"
+fi
 step "cargo clippy -D warnings" check_clippy
 step "cargo build (warning-free)" check_build
 step "sdk workspace fmt + clippy" check_sdk_lint
@@ -735,14 +860,36 @@ step "replication mutant matrix" check_repl_mutants
 step "Phase 13 mutant matrix" check_p13_mutants
 step "engine wit-next-fixture suite" check_wit_next_fixture
 step "Phase 13 tier C (multi-process)" check_p13_tier_c
+if [[ "$RUN_TEST_SERVICES" -eq 1 ]]; then
+  step "kafka legs (broker)" check_kafka_legs
+  step "whole-cluster restore (tier C)" check_cluster_restore
+else
+  skip "kafka legs (broker)" "--no-test-services"
+  skip "whole-cluster restore (tier C)" "--no-test-services"
+fi
 step "server campaign smoke (20 kills)" check_campaign_smoke
 step "phase 7 failpoint legs + manifests" check_phase7
+if [[ "$RUN_FUZZ" -eq 0 ]]; then
+  skip "fuzz smoke (30 s/target)" "--no-fuzz"
+elif fuzz_nightly_present; then
+  step "fuzz smoke (30 s/target)" check_fuzz_smoke
+else
+  skip "fuzz smoke (30 s/target)" "pinned nightly missing: rustup toolchain install $(sed -n 's/^channel *= *"\(.*\)"/\1/p' fuzz/rust-toolchain.toml) --profile minimal"
+fi
+if [[ "$RUN_JEPSEN" -eq 1 ]]; then
+  step "jepsen smoke (180 s)" check_jepsen_smoke
+else
+  skip "jepsen smoke (180 s)" "--no-jepsen"
+fi
 step "cargo deny check" cargo deny check
 step "check-vendored.sh" bash scripts/check-vendored.sh
 step "check-deny-fixtures.sh" bash scripts/check-deny-fixtures.sh
 step "no chronik/tokio-uring/prometheus" check_forbidden_crates
 step "one log path + P12 grep gates" check_one_log_path
 step "P13 grep gates" check_p13_gates
+step "P14 grep gates" check_p14_gates
+step "docs check" check_docs
+step "helm check" check_helm
 if [[ -f "$WORKFLOW" ]]; then
   step "workflow validation" check_workflow
 else
@@ -752,6 +899,8 @@ if [[ "$RUN_MUSL" -eq 1 ]]; then
   step "zig + cargo-zigbuild present" check_zig
   step "musl release (static, mimalloc)" check_musl_release
   step "musl binary size limit" check_musl_size
+  step "release dry run + install tests" check_release_dry_run
+  step "image build + verify" check_image
   if [[ "$RUN_MUSL_TEST" -eq 1 ]]; then
     step "musl zigbuild test" check_musl_test
   else
@@ -761,6 +910,8 @@ else
   skip "zig + cargo-zigbuild present" "--no-musl"
   skip "musl release (static, mimalloc)" "--no-musl"
   skip "musl binary size limit" "--no-musl"
+  skip "release dry run + install tests" "--no-musl"
+  skip "image build + verify" "--no-musl"
   skip "musl zigbuild test" "--no-musl"
 fi
 

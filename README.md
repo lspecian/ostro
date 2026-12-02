@@ -13,7 +13,7 @@ single-node `server`, a stateless `worker`, or a member of a replicated three-no
 ## Quickstart
 
 ```sh
-curl -fsSL https://github.com/<owner>/ostro/releases/latest/download/install.sh | sh   # docs/install.md
+curl -fsSL https://github.com/lspecian/ostro/releases/latest/download/install.sh | sh   # docs/install.md
 ostro dev --ephemeral --time-skipping &         # API, gRPC and UI on http://127.0.0.1:7700
 ostro init hello --lang ts && cd hello          # or --lang rust, --lang python
 ostro deploy                                    # fetches the toolchain, builds, uploads, activates

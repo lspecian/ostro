@@ -23,7 +23,7 @@
 set -eu
 
 # Stamped by the release workflow at publish time.
-DEFAULT_DOWNLOAD_BASE="https://github.com/ostro-dev/ostro/releases/download"
+DEFAULT_DOWNLOAD_BASE="https://github.com/lspecian/ostro/releases/download"
 MINISIGN_PUBKEY=""
 
 BASE="${OSTRO_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"

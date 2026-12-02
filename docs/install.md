@@ -61,7 +61,7 @@ tar -xzf "ostro-$V-x86_64-unknown-linux-musl.tar.gz" ostro
 ## 3. The install script
 
 ```sh
-curl -fsSL https://github.com/<owner>/ostro/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/lspecian/ostro/releases/latest/download/install.sh | sh
 ```
 
 (The release notes give the exact URL; the release workflow stamps the download location and
@@ -90,7 +90,7 @@ architecture (Linux and macOS, x86_64 and arm64), downloads it with `SHA256SUMS`
 Recommended for automation:
 
 ```sh
-curl -fsSL https://github.com/<owner>/ostro/releases/latest/download/install.sh \
+curl -fsSL https://github.com/lspecian/ostro/releases/latest/download/install.sh \
   | OSTRO_REQUIRE_SIGNATURE=1 sh -s -- --version 1.0.0 --dir /opt/ostro/bin
 ```
 
@@ -124,7 +124,7 @@ podman volume create ostro-data
 podman run --rm -p 7700:7700 -v ostro-data:/data \
   -e OSTRO_API__TLS__ALLOW_SELF_SIGNED=true \
   -e OSTRO_SEALING_KEY="$(head -c 32 /dev/urandom | base64)" \
-  ghcr.io/<owner>/ostro:<V>
+  ghcr.io/lspecian/ostro:<V>
 ```
 
 (Keep the sealing key: generate it once and store it, do not regenerate it per start; see §8.)

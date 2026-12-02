@@ -177,7 +177,7 @@ HTTP/JSON (OpenAPI) and gRPC with identical semantics; thin client libraries for
 
 | ID | Metric | Target |
 |---|---|---|
-| NFR-2.1 | Binary size | < 60 MB (incl. Wasmtime/Cranelift and UI) |
+| NFR-2.1 | Binary size | < 70 MB (`scripts/binary-size-limit`; incl. Wasmtime/Cranelift, UI, Kafka client; raised from 60 MB, D-P14-53/54) |
 | NFR-2.2 | `ostro dev` startup | < 1 s |
 | NFR-2.3 | Instantiation from warm `InstancePre` | Rust/TS p50 < 1 ms; Python p50 < 10 ms |
 | NFR-2.4 | Start → first step (single node, idle) | p50 < 5 ms |
