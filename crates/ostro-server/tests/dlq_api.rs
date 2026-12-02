@@ -601,11 +601,13 @@ async fn hook_per_failure_episode_and_disabled_queue() {
     hook_policy(&s, "patch-demo", "on_fail").await;
     let c = nondet(&s).await;
     let h1 = wait_hook(&s, &c).await;
+    // Read the first episode's completion time BEFORE the retry: the replay diverges again
+    // within milliseconds, so a read after the POST can already see the second episode's.
+    let first = s.run_record(&c).completed_at_ms;
     let (st, v) = s
         .post_json(&format!("/v1/runs/{c}/retry"), &json!({}))
         .await;
     assert!(st.is_success(), "{st} {v}");
-    let first = s.run_record(&c).completed_at_ms;
     s.wait_record(&c, LIMIT, |r| {
         r.status == RunStatus::Failed && r.completed_at_ms != first && r.resumed_count == 1
     })
