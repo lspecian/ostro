@@ -46,3 +46,33 @@ Reduced-scope integration plan: the queued fixups landed with regression tests, 
 - Not done (not run here): the plan's other scenarios (audit_cluster_view, fairness, signed_everywhere, audit_stall, kafka/restore/shutdown, audit_full_table), the Phase 12/13 tier-B x3 runs, Kafka/S3 legs, jepsen/fuzz/helm/release smokes, and the three full suites: the orchestrator's gate covers these.
 
 ## Self-Check: PASSED
+
+## 14-26b addendum (deferred scenarios)
+
+Added to `crates/ostro-server/tests/p14_integration.rs` (3-node token-mode cluster, `common/p12_cluster.rs`), plus one in `kafka_trigger.rs` and one in `p14_regressions.rs`. All run on dell-4 lane `p14-26b`; the p14_integration suite (11 tests) passed 3x in a row, p14_regressions 3x, `audit_stall_one_node` (failpoints) 3x, clippy `-D warnings` clean for ostro-server `--all-targets` with default, `kafka` and `failpoints` features.
+
+- `audit_cluster_view`: 30 audited actions (queue pause/resume) over the three ingress nodes: each recorded once on its ingress node (`node` field), `GET /v1/audit` from every node returns the identical list in `(ts_ms, node, seq)` order, all three journals verify (`verify_dir`).
+- `fairness_across_partitions`: weights 1:3, one executor slot per node, 1 s `cpu-burn` activations (partitions led by >= 2 nodes asserted). Observed beta share of the first 80 grants 0.637 / 0.650 / 0.637 (ideal 0.75, assertion band [0.62, 0.9]). The first ~20 grants alternate a/b because the queues are shallow while the starts still arrive, and acme's early share is repaid later (`...abbbabab...bbbbbb`); judging a shorter window was flaky (1 of 3 runs). Not a defect, but the steady-state ratio looks nearer 2:1 than 3:1 across three nodes; worth a look if exact cluster-wide weights matter (D-P14-15 only promises per-node shares).
+- `cap_across_partitions`: `max_concurrency = 2` across nodes: the summed per-node leased counts peaked at 3 in all runs (bound: cap + nodes - 1 = 4).
+- `signed_everywhere`: unsigned upload = 403 `signature_required` through every node and nothing stored; signed uploads through different nodes are accepted and `replay_demo` v1..v3 are activated through different nodes.
+- `enforcement_during_uploads`: 22 unsigned uploads race through the three nodes while enforcement is switched on (17-18 got in before the switch); afterwards every non-active unsigned version answers 403 on activation through every node, and fresh unsigned uploads are refused through every node and store nothing.
+- `audit_stall_one_node` (feature `failpoints`, run with `--test-threads=1`): node 2's writer is stalled; only node 2's audited request is 503 `audit_unavailable`, it is neither executed nor recorded, nodes 1 and 3 and node 2's reads are unaffected, node 2 recovers after the failpoint is removed. Needed a small hook change (below).
+- `audit_full_table`: the D-P14-13 table against the real implementation through REST on node 1: module upload (accepted, signature-rejected recorded as `denied`), signature attach, workflow activate, workflow/queue/failure-policy set, queue/workflow pause/resume, token create/rotate/revoke, tenant create/update/suspend/resume/delete, secret set/delete (400/404 from the inner call are still one record each), security policy/key add/remove, run cancel/terminate/retry/pause/resume (409 on a completed run, still one record each); reads, a start and a signal leave no record; records are in call order, all on the ingress node, each carries `details.method`, and the journals verify. Not in this test (covered by the guard sweep `audit_log::every_audited_method_records_exactly_once` over the fakes): schedule/webhook/grant/connection/egress CRUD, bulk and DLQ, worker and cluster-admin actions, backup download.
+- `p14_regressions::audit_records_a_dev_ephemeral_replacement`: see Bug below.
+- `shutdown_under_tenant_traffic`: controlled shutdown of node 3 while two clients start tenant runs through nodes 1 and 2 every 25 ms: no attempt took longer than 0.63 s (bound 2.5 s, below `replica_lag_max` 3 s), and every start more than 5 s after the shutdown succeeded (167-176 per run).
+- `kafka_trigger::tenant_quota_and_suspension_pause_never_skip` (feature `kafka`): tenant `a`'s trigger under `event_rate` 5/s burst 2 with 30 records must lag (< 30 runs after 1.5 s), then start exactly one run per offset 0..29, none visible to tenant `b`; while `a` is suspended 5 more records start nothing; after the resume all 35 offsets have a run and the group's committed offset reaches 35. It uses the existing `OSTRO_TEST_KAFKA_BOOTSTRAP` convention: dell-4 has no docker/broker, so the lane run printed `SKIP:` (passes as skipped). NOT executed against a broker; run it in the Kafka CI job (`scripts/test-services.sh start kafka`).
+
+### Bug found and fixed (with regression test)
+
+D-P14-48 says a dev-ephemeral module replacement is audited with `details.replaced = true`; the guard recorded only `details.method`. `guard.rs` now derives extra details from a successful `UploadModuleResult` (`replaced = "true"` and `previous_module`) and passes them through `audit_hooks::after` (new `extra` parameter). Regression: `p14_regressions::audit_records_a_dev_ephemeral_replacement` (first upload carries no `replaced`, the replacing one carries `replaced = "true"` and the previous sha).
+
+### Test hook change
+
+`audit::writer_stall` (failpoints builds only) accepts an argument: `return(<substr>)` stalls only the writers whose journal directory path contains `<substr>`; a bare `return` still stalls all (existing `audit_log` test unchanged). In-process clusters share one global failpoint table, so this is the only way to stall one node.
+
+### Remaining deferrals
+
+- Whole-cluster restore with auth on (`restore_with_auth`): not done. It needs the process harness (`process_cluster_restore.rs`, 780 lines, failpoint binary, SeaweedFS via `fetch-tools.sh weed` and `test-services.sh start s3`, SIGKILL of three nodes); adding auth, tokens, a signed-module policy and the post-restore audit assertions is well over the 300-line budget. The shutdown leg was implemented instead (in-process).
+- The Kafka test has not run against a broker (see above).
+- Fairness is asserted tolerantly (band above); an exact 1:3 cluster-wide ratio is not shown (see observation).
+- Schedule/webhook/grant/connection/egress/bulk/DLQ/worker/cluster-admin audit records are only covered by the fake-backed sweep, not by a real-implementation table test.
