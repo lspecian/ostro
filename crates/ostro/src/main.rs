@@ -541,6 +541,7 @@ fn run_cluster_join(a: ostro_cli::commands::cluster::JoinArgs, started: Instant)
         advertise_cluster: a.advertise_cluster,
         advertise_repl: a.advertise_repl,
         no_start: a.no_start,
+        replace_same_advertise: a.replace_same_advertise,
     };
     let rt = match runtime() {
         Ok(rt) => rt,

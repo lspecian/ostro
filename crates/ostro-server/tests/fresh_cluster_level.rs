@@ -147,6 +147,7 @@ async fn fresh_seed_refuses_older_joiners() {
         },
         node_version: version(LEVEL_MIN, LEVEL - 1),
         resume_node_id: None,
+        replace_same_advertise: false,
     };
     let (st, v) = post(&seed, "/v1/cluster/join", serde_json::to_value(&r).unwrap()).await;
     let reason = v

@@ -64,6 +64,8 @@ pub const NODE_JOIN_SCOPE: &str = "node:join";
 /// `details.reason` when a resume names a tombstoned id (the joiner then discards its
 /// marker and allocates a new id, NW1).
 pub const REASON_MEMBER_REMOVED: &str = "member_removed";
+/// `details.reason` when a replace-join names an address whose member still has contact.
+pub const REASON_MEMBER_ALIVE: &str = "member_alive";
 /// `details.reason` when a resume names an Active id.
 pub const REASON_MEMBER_ACTIVE: &str = "member_active";
 /// `details.reason` when the joiner's level range does not contain the finalized level.
@@ -624,6 +626,37 @@ async fn refresh_joining(ctx: &P13Ctx, id: u64, now: u64) -> Result<(), ApiError
 }
 
 /// `POST /v1/cluster/join`: admit a joining node (any member serves it).
+/// D-P15-9: force-remove the dead non-Removed member(s) that advertised the joiner's cluster
+/// address, so the joiner takes its place under a new id. A member that still has contact is
+/// refused (`member_alive`); the remove quorum guard applies unchanged.
+async fn replace_same_address(ctx: &P13Ctx, r: &JoinRequest) -> Result<(), ApiError> {
+    let addr = r.advertise.cluster.as_str();
+    if addr.is_empty() {
+        return Ok(());
+    }
+    let twins: Vec<u64> = ctx.meta.view().read(|s| {
+        s.members()
+            .filter(|m| m.value.cluster_addr.as_deref() == Some(addr))
+            .filter(|m| member_state_of(&m.value) != MEMBER_REMOVED)
+            .map(|m| m.value.node_id)
+            .collect()
+    });
+    for old in twins {
+        if super::membership::member_is_live(ctx, old).await {
+            return Err(ApiError::precondition_failed(format!(
+                "member {old} still has contact; refusing to replace it"
+            ))
+            .with_details(serde_json::json!({ "reason": REASON_MEMBER_ALIVE, "node_id": old })));
+        }
+        super::membership::request_remove(ctx, old, true).await?;
+        info!(
+            old,
+            "replacing a dead member with the same advertised address"
+        );
+    }
+    Ok(())
+}
+
 pub async fn handle_join(ctx: &P13Ctx, r: JoinRequest) -> Result<JoinResponse, ApiError> {
     let now = ctx.clock.now_ms();
     let token_id = ctx.meta.view().read(|s| verify_token(s, &r.token, now))?;
@@ -649,6 +682,9 @@ pub async fn handle_join(ctx: &P13Ctx, r: JoinRequest) -> Result<JoinResponse, A
     let ca = cluster_ca(ctx).await?;
     // Validate the CSR before any meta write.
     csr_der(&r.csr_pem)?;
+    if r.replace_same_advertise && r.resume_node_id.is_none() {
+        replace_same_address(ctx, &r).await?;
+    }
     let node_id = match r.resume_node_id {
         Some(id) => {
             resume(ctx, id, now).await?;

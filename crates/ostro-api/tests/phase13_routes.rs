@@ -494,6 +494,7 @@ async fn grpc_methods_end_to_end() {
                 ..Default::default()
             }),
             resume_node_id: None,
+            replace_same_advertise: false,
         })
         .await
         .expect("join")

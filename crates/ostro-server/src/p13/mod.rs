@@ -184,6 +184,8 @@ pub struct JoinArgs {
     pub advertise_repl: Option<String>,
     /// Prepare only; do not start the server (`--no-start`).
     pub no_start: bool,
+    /// Replace the dead member that advertised the same cluster address (D-P15-9).
+    pub replace_same_advertise: bool,
 }
 
 /// What a successful [`joiner::run_join`] prepared (the binary starts the server from it

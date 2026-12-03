@@ -102,6 +102,7 @@ fn cluster_messages_round_trip() {
         }),
         node_version: Some(version()),
         resume_node_id: Some(5),
+        replace_same_advertise: false,
     });
     rt(api::JoinClusterResponse {
         node_id: 5,

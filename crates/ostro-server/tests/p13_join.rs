@@ -56,6 +56,7 @@ fn request(token: &str, resume: Option<u64>) -> JoinRequest {
             ostro_types::compat::level_max(),
         ),
         resume_node_id: resume,
+        replace_same_advertise: false,
     }
 }
 

@@ -437,6 +437,8 @@ pub struct JoinPlan {
     pub advertise: Advertise,
     /// This binary's highest feature level.
     pub level_max: u32,
+    /// Ask the seed to replace the dead member advertising the same cluster address.
+    pub replace_same_advertise: bool,
 }
 
 #[cfg(feature = "failpoints")]
@@ -558,6 +560,7 @@ pub async fn join_and_prepare(plan: &JoinPlan) -> Result<JoinPrepared, String> {
             advertise: plan.advertise.clone(),
             node_version: node_version(plan.level_max),
             resume_node_id: resume,
+            replace_same_advertise: plan.replace_same_advertise,
         };
         let r = match post_join(plan, pin, &req).await? {
             JoinAnswer::Ok(r) => *r,
@@ -690,6 +693,7 @@ pub async fn run_join(args: JoinArgs) -> Result<JoinPrepared, String> {
         ca_hash: args.ca_hash.clone(),
         advertise,
         level_max: ostro_types::compat::level_max(),
+        replace_same_advertise: args.replace_same_advertise,
     })
     .await
 }

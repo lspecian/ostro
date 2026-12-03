@@ -457,6 +457,7 @@ async fn unauthenticated_routes_never_call_the_authenticator() {
             }),
             node_version: Some(pb::NodeVersion::default()),
             resume_node_id: None,
+            replace_same_advertise: false,
         })
         .await
         .expect_err("recorded");

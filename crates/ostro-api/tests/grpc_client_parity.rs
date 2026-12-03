@@ -923,6 +923,7 @@ async fn scenario(t: &Target, f: &Fakes) -> Transcript {
             wit_lines: vec!["0.1".into()],
         },
         resume_node_id: None,
+        replace_same_advertise: false,
     };
     if let Ok(tok) = tok {
         o.rec("join", &t.cluster.join(join(tok.token.clone())).await);

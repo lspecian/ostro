@@ -7270,6 +7270,10 @@ expression: pretty
             "$ref": "#/components/schemas/NodeVersionDto",
             "description": "The joiner's binary."
           },
+          "replace_same_advertise": {
+            "type": "boolean",
+            "description": "Replace the dead member that advertised the same cluster address (ephemeral-disk\nnodes, D-P15-9)."
+          },
           "resume_node_id": {
             "type": [
               "integer",

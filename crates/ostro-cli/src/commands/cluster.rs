@@ -138,6 +138,10 @@ pub struct JoinArgs {
     /// Prepare the data dir only; do not start the server.
     #[arg(long)]
     pub no_start: bool,
+    /// Replace the dead member that advertised the same cluster address; for nodes with
+    /// disposable disks.
+    #[arg(long)]
+    pub replace_same_advertise: bool,
 }
 
 /// `ostro cluster remove <ID> [--force]`.

@@ -364,6 +364,11 @@ async fn remove_hold() {
 #[cfg(not(feature = "failpoints"))]
 async fn remove_hold() {}
 
+/// Whether this node can reach member `id` right now (the request-time probe of `live_now`).
+pub(super) async fn member_is_live(ctx: &P13Ctx, id: u64) -> bool {
+    live_now(ctx, id).await.contains(&id)
+}
+
 /// `POST /v1/cluster/members/{id}/remove`: quorum-checked; Draining, or Removed directly with
 /// `force` on a dead node. Idempotent: a member that is Removed answers 200 with the status,
 /// also when it became Removed while this request ran (the driver finalizes a Draining member

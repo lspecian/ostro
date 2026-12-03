@@ -716,6 +716,7 @@ impl P13Harness for InProcCluster {
             advertise_cluster: opts.advertise.then(|| format!("mem://{slot}")),
             advertise_repl: None,
             no_start: true,
+            replace_same_advertise: false,
         };
         // clock-exempt: test timeout
         let prepared = tokio::time::timeout(START_T, ostro_server::p13::joiner::run_join(args))

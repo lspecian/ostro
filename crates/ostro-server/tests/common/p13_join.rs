@@ -97,6 +97,7 @@ pub fn join_args(seed: &ServerHandle, j: &Joiner, t: &NodeTokenResponse) -> Join
         advertise_cluster: Some(j.cluster.to_string()),
         advertise_repl: None,
         no_start: true,
+        replace_same_advertise: false,
     }
 }
 

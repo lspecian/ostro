@@ -567,6 +567,7 @@ impl From<JoinRequest> for pb::JoinClusterRequest {
             advertise: Some(r.advertise.into()),
             node_version: Some(r.node_version.into()),
             resume_node_id: r.resume_node_id,
+            replace_same_advertise: r.replace_same_advertise,
         }
     }
 }
@@ -581,6 +582,7 @@ impl TryFrom<pb::JoinClusterRequest> for JoinRequest {
             advertise: required("advertise", r.advertise)?.into(),
             node_version: required("node_version", r.node_version)?.into(),
             resume_node_id: r.resume_node_id,
+            replace_same_advertise: r.replace_same_advertise,
         })
     }
 }
@@ -1193,6 +1195,7 @@ mod tests {
             },
             node_version: NodeVersionDto::default(),
             resume_node_id: Some(4),
+            replace_same_advertise: true,
         };
         assert_eq!(
             JoinRequest::try_from(pb::JoinClusterRequest::from(j.clone())).expect("join"),

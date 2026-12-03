@@ -60,6 +60,7 @@ pub mod api {
                     .field("advertise", &self.advertise)
                     .field("node_version", &self.node_version)
                     .field("resume_node_id", &self.resume_node_id)
+                    .field("replace_same_advertise", &self.replace_same_advertise)
                     .finish()
             }
         }

@@ -100,6 +100,10 @@ pub struct JoinRequest {
     /// Resume a still-Joining id from the join marker.
     #[serde(default)]
     pub resume_node_id: Option<u64>,
+    /// Replace the dead member that advertised the same cluster address (ephemeral-disk
+    /// nodes, D-P15-9).
+    #[serde(default)]
+    pub replace_same_advertise: bool,
 }
 
 /// One seed in a [`JoinResponse`] (written to `<data>/cluster-seeds.toml`).
@@ -523,6 +527,7 @@ mod tests {
         )
         .expect("join");
         assert_eq!(j.resume_node_id, None);
+        assert!(!j.replace_same_advertise);
         assert_eq!(j.advertise.repl, None);
     }
 }

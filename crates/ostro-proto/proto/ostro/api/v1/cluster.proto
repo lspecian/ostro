@@ -83,6 +83,8 @@ message JoinClusterRequest {
   NodeAdvertise advertise = 3;
   NodeVersion node_version = 4;
   optional uint64 resume_node_id = 5;
+  // Replace the dead member that advertised the same cluster address (D-P15-9).
+  bool replace_same_advertise = 6;
 }
 
 message SeedNode {

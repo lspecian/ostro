@@ -101,6 +101,7 @@ async fn crash_join(seed: &ServerHandle, j: &Joiner, crash: Crash) -> u64 {
             wit_lines: vec!["0.1".into()],
         },
         resume_node_id: joiner::read_marker(&j.data_dir).unwrap().map(|m| m.node_id),
+        replace_same_advertise: false,
     };
     let (st, v) = post(
         seed,
