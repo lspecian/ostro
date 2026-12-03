@@ -395,6 +395,37 @@ jobs:
           grep -Eq 'test result: ok\. 2 passed' <<<"$out"
           if grep -q 'SKIP:' <<<"$out"; then echo "process_cluster_restore skipped"; exit 1; fi
       - if: matrix.name == 'linux-x86_64-gnu'
+        name: embedded crash + round trip (tier A)
+        # 15-04/15-05 V2-15: kill -9 + reopen with an acked-run oracle, public surface test, and
+        # the embedded <-> server data-dir round trip. Keep in sync with check_embedded_crash.
+        run: |
+          cargo test -p ostro-embedded --locked --test crash_kill9 --test embedded_basic --test surface
+          out="$(cargo test -p ostro --locked --test embedded_roundtrip -- --test-threads=1 --nocapture 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -Eq 'test result: ok\. 1 passed' <<<"$out"
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: embedded grow (tier C)
+        # 15-05 V2-15: embedded data dir served by ostro and grown to RF 3. Keep in sync with check_embedded_grow in scripts/ci-local.sh.
+        env:
+          OSTRO_P13_REPORT_DIR: ${{ runner.temp }}/ostro-p13-reports
+        run: |
+          cargo build -p ostro --features failpoints --target-dir target/failpoints --locked
+          out="$(cargo test --release -p ostro-repl-conformance --features failpoints --locked --test process_embedded_grow -- --ignored --test-threads=1 --nocapture 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -Eq 'test result: ok\. 1 passed' <<<"$out"
+          if grep -q 'SKIP:' <<<"$out"; then echo "process_embedded_grow skipped"; exit 1; fi
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: ephemeral-disk wipe (tier C)
+        # 15-08 V2-14: SIGKILL a joiner, delete its data dir, restart with disk = ephemeral + auto_join: new id, RF 3, no lost acked runs. Keep in sync with check_ephemeral_disk in scripts/ci-local.sh.
+        env:
+          OSTRO_P13_REPORT_DIR: ${{ runner.temp }}/ostro-p13-reports
+        run: |
+          cargo build -p ostro --features failpoints --target-dir target/failpoints --locked
+          out="$(cargo test --release -p ostro-repl-conformance --features failpoints --locked --test process_ephemeral_disk -- --ignored --test-threads=1 --nocapture 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -Eq 'test result: ok\. 3 passed' <<<"$out"
+          if grep -q 'SKIP:' <<<"$out"; then echo "process_ephemeral_disk skipped"; exit 1; fi
+      - if: matrix.name == 'linux-x86_64-gnu'
         name: Jepsen smoke (180 s)
         # 14-22 QA-05: 3 real processes behind the chaos proxy, auth + audit on, every fault
         # class; same as the "jepsen smoke" step of ci-local.sh (the 2 x 30 min gate is run on
@@ -420,6 +451,13 @@ jobs:
           cargo fmt --manifest-path examples/order-saga/Cargo.toml --check
           cargo build --release --target wasm32-wasip2 --manifest-path examples/order-saga/Cargo.toml --target-dir target/order-saga
           cargo clippy --target wasm32-wasip2 --manifest-path examples/order-saga/Cargo.toml --target-dir target/order-saga -- -D warnings
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: ostro-embedded public surface + embedded-hello example
+        # keep in sync with check_embedded_api / check_embedded_example in scripts/ci-local.sh
+        run: |
+          bash scripts/check-embedded-api.sh
+          bash scripts/check-embedded-api.sh --self-test
+          bash scripts/build-embedded-example.sh
       - if: matrix.name == 'linux-x86_64-gnu'
         name: Failpoint suites
         # keep in sync with FAILPOINT_CRATES in scripts/ci-local.sh (same commands, same
