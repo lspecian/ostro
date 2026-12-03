@@ -70,6 +70,8 @@ ostro-client = { path = "../ostro-client" }
 ostro-raft-driver.workspace = true
 # Phase 14 (14-32): tests/kafka_failover.rs produces records through the testkit.
 ostro-kafka = { path = "../ostro-kafka", features = ["testkit"] }
+# Phase 15 (15-05): tests/process_embedded_grow.rs writes the first data dir embedded
+ostro-embedded = { path = "../ostro-embedded" }
 
 [lints]
 workspace = true

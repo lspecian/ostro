@@ -78,6 +78,8 @@ ostro-conformance = { path = "../ostro-conformance" }
 ostro-client = { path = "../ostro-client", features = ["testing"] }
 # Phase 14 (14-32): Produce/CreateTopics helpers for tests/kafka_crash.rs.
 ostro-kafka = { path = "../ostro-kafka", features = ["testkit"] }
+# Phase 15 (15-05): data-dir round trip embedded <-> `ostro server`
+ostro-embedded = { path = "../ostro-embedded" }
 
 [lints]
 workspace = true

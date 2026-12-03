@@ -708,6 +708,12 @@ impl ProcCluster {
         &self.cluster_id
     }
 
+    /// Adopt the cluster id of a data dir that was written outside this harness (15-05: an
+    /// embedded dir carries its own id), so joiners' configs name the same id.
+    pub fn adopt_cluster_id(&mut self, id: impl Into<String>) {
+        self.cluster_id = id.into();
+    }
+
     /// The test CA.
     pub fn pki(&self) -> &TestPki {
         &self.pki
