@@ -1,7 +1,7 @@
 ---
 phase: 15-embedded-mode-ephemeral-disk
 verified: 2026-12-03T00:00:00Z
-status: gaps_found
+status: passed
 score: 5/5 truths verified, 1 non-blocking hardening gap
 gaps:
   - truth: "Ephemeral-disk restore is safe against two processes on one empty data dir"
@@ -17,7 +17,7 @@ gaps:
 # Phase 15 Verification Report
 
 **Goal:** embedded library mode, same data dir served by `ostro server` and grown to RF=3, ephemeral-disk nodes restoring from bucket plus peers.
-**Status:** gaps_found (one narrow hardening gap; no success criterion fails). The orchestrator may accept it as a documented limitation or schedule a small fix.
+**Status:** passed (the one narrow hardening gap was closed, see "Gap closure").
 **Re-verification:** No. Read-only verification (greps, file reads, gate log); no builds or tests run locally.
 
 ## Observable truths
@@ -61,5 +61,9 @@ Fix (small): take `lock_data_dir` first and hold it across the restore. Make `is
 ## Anti-patterns and human items
 
 I did not scan every changed file for TODO/stub patterns beyond the paths above; the gate evidence and test content showed no stubs. Human items: none required. Optional: a visual read of `docs/embedded.md` and `docs/ephemeral-disk.md` (snippet-checked by the docs check step).
+
+## Gap closure (2026-12-03)
+
+`start_inner` now takes `lock_data_dir` before `ephemeral_restore` and holds it across the restore and boot. `restore()`'s emptiness check ignores the `LOCK` file (`ostro-backup/src/restore.rs`), and the restore failure cleanup skips `LOCK` (it is never deleted while held). Regression test `p15_ephemeral_disk::two_servers_on_one_cold_ephemeral_dir_exactly_one_boots` boots two servers concurrently on one wiped ephemeral dir with a file:// bucket: exactly one boots (restored, all acked runs readable), the other fails with `DataDirInUse`. Verified on the cluster: new test 3x, all of p15_ephemeral_disk, cluster_boot, bottomless_service, ostro-backup restore unit tests, clippy -D warnings (ostro-server, ostro-backup). The gap's `partial` status is now closed.
 
 _Verifier: Claude (gsd-verifier)_

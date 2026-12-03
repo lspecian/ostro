@@ -382,11 +382,12 @@ async fn start_inner(
     let count = PartitionCount::new(cfg.node.partitions)
         .ok_or_else(|| ServerError::Config("node.partitions must be at least 1".into()))?;
     let (data_dir, tempdir) = resolve_data_dir(&cfg)?;
-    // Phase 15 (15-02): an ephemeral-disk sole node restores from its bucket into an empty
-    // dir (before the lock file exists: restore only writes into an empty directory).
-    ephemeral_restore(&mut cfg, &data_dir).await?;
-    // Before any other disk work (meta, node, blobs, AOT cache): one process per data dir.
+    // Before any other disk work (meta, node, blobs, AOT cache, the ephemeral-disk restore):
+    // one process per data dir. Held across the restore and the boot.
     let data_lock = lock_data_dir(&data_dir)?;
+    // Phase 15 (15-02): an ephemeral-disk sole node restores from its bucket into a cold
+    // dir, under the lock (restore's emptiness check ignores the LOCK file).
+    ephemeral_restore(&mut cfg, &data_dir).await?;
     let listener = tokio::net::TcpListener::bind(cfg.api.listen)
         .await
         .map_err(|source| ServerError::Bind {
@@ -969,6 +970,10 @@ async fn ephemeral_restore(cfg: &mut ServerConfig, data_dir: &Path) -> Result<()
         Err(e) => {
             if let Ok(rd) = std::fs::read_dir(data_dir) {
                 for ent in rd.flatten() {
+                    // Never delete the LOCK file while it is held.
+                    if ent.file_name() == LOCK_FILE {
+                        continue;
+                    }
                     let p = ent.path();
                     let _ = if p.is_dir() {
                         std::fs::remove_dir_all(&p)

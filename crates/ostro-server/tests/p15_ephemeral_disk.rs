@@ -326,3 +326,84 @@ async fn ephemeral_node_with_peers_never_boots_fresh_on_an_empty_dir() {
     };
     assert!(e.contains("must join"), "{e}");
 }
+
+/// Gap closure: two servers started at once on one cold ephemeral dir. The data-dir lock is
+/// taken before the restore, so exactly one boots (and restores intact); the other is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_servers_on_one_cold_ephemeral_dir_exactly_one_boots() {
+    use ostro_server::ServerError;
+    let remote = tempfile::tempdir().expect("remote");
+    let mut s = Phase8Server::builder()
+        .partitions(4)
+        .with_backup_dir(remote.path())
+        .with_config(|c| {
+            c.backup.seal_interval = FriendlyDuration(SEAL);
+            c.node.disk = ostro_server::config::DiskMode::Ephemeral;
+        })
+        .start()
+        .await;
+    s.wait_ready(Duration::from_secs(20)).await;
+    let data = s.cfg.node.data_dir.clone();
+    let ids = deploy_and_run(&s, 8).await;
+    let applied: Vec<u64> = (0..4u16)
+        .map(|p| {
+            s.h()
+                .node()
+                .applied_state(ostro_types::PartitionId(p))
+                .map_or(0, |(o, _)| o.0)
+        })
+        .collect();
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFs::new(remote.path()).expect("localfs"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some((b, _)) = store.get(manifest::CURRENT_KEY).await.expect("get")
+            && let Ok(m) = manifest::decode(&b)
+            && (0..4u16).all(|p| {
+                m.partition(p)
+                    .is_none_or(|e| e.cut_offset >= applied[p as usize])
+            })
+            && m.meta_snapshot_key.is_some()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "manifest does not cover the runs"
+        );
+        tokio::time::sleep(SEAL).await;
+    }
+    s.shutdown().await;
+    wipe(&data);
+
+    let cfg = s.cfg.clone();
+    let (a, b) = tokio::join!(
+        TestServer::boot(cfg.clone(), Arc::default()),
+        TestServer::boot(cfg.clone(), Arc::default())
+    );
+    let (winner, loser) = match (a, b) {
+        (Ok(w), Err(l)) | (Err(l), Ok(w)) => (w, l),
+        (Ok(_), Ok(_)) => panic!("both servers booted on one data dir"),
+        (Err(a), Err(b)) => panic!("neither server booted: {a:?} / {b:?}"),
+    };
+    assert!(
+        matches!(loser, ServerError::DataDirInUse { .. }),
+        "the loser must be refused by the lock: {loser:?}"
+    );
+    assert!(
+        std::fs::read_to_string(data.join("node.toml"))
+            .expect("node.toml")
+            .contains("restored_from"),
+        "the winner restored from the bucket"
+    );
+    // The restored data is intact: every acked run is readable from the winner.
+    let http = reqwest::Client::new();
+    for id in &ids {
+        let r = http
+            .get(format!("http://{}/v1/runs/{id}", winner.local_addr()))
+            .send()
+            .await
+            .expect("GET run");
+        assert_eq!(r.status(), reqwest::StatusCode::OK, "run {id} survived");
+    }
+    winner.shutdown().await.expect("shutdown");
+}

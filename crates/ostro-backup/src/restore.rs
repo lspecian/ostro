@@ -364,7 +364,8 @@ pub(crate) fn ms(d: Duration) -> u64 {
 /// Whether `dir` is absent or an empty directory.
 fn is_empty_dir(dir: &Path) -> Result<bool, RestoreError> {
     match fs::read_dir(dir) {
-        Ok(mut it) => Ok(it.next().is_none()),
+        // The server's held data-dir `LOCK` file is not data (it locks before restoring).
+        Ok(mut it) => Ok(it.all(|e| e.is_ok_and(|e| e.file_name() == "LOCK"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.into()),
     }
