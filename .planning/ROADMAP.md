@@ -46,6 +46,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 12: Replicated Partition Logs** - Replication conformance suite first, then follower-pull ISR, HW, epoch truncation, ISR-only election, hot-standby followers
 - [x] **Phase 13: Cluster Membership, Routing & Upgrades** - Multi-voter metadata, `ostro cluster init/join/remove`, request forwarding, rolling upgrades with N/N-1 WIT linkers, module GC and `migrate-runs`
 - [ ] **Phase 14: Multi-Tenancy, Security & 1.0 Release** - Scoped/tenant tokens and quotas, signed modules, audit log, fuzzing + external review, Jepsen/soak/benchmarks, release artefacts, Helm, docs
+- [ ] **Phase 15: Embedded Mode & Ephemeral-Disk Nodes (1.1)** - Ostro as a Rust library with no external database (V2-15a/b) and nodes whose local disk is only a cache, restored from the bucket + peers (V2-14a)
 
 ## Phase Details
 
@@ -530,6 +531,18 @@ Plans:
 - [x] 14-32-PLAN.md — Kafka topic-consumer trigger: [[triggers.kafka]], owner-leader consumers, idempotent StartRun (__kafka/ keys), commit-after-durable, backpressure via ingress quotas, leadership-move and kill -9 tests, docs (wave 5; TRIG-04)
 - [x] 14-33-PLAN.md — Controlled-shutdown ISR self-shrink (Phase 13 bug 4, in 1.0): leaving-node AlterIsr + stop_following seam + no re-add from stale progress; P13 mutant, tier-C stall < 1 s (wave 3; CLUS-06)
 - [x] 14-27-PLAN.md — PHASE GATE: Phase 14 checks required in CI (incl. test services, Kafka, cluster-restore and self-shrink legs), final measurements with asserted exit codes, 1.0.0-rc.1 + local tag (push = user checkpoint), release checklist, RESERVATIONS flip, REQUIREMENTS (incl. TRIG-04, BACK-05), VALIDATION (wave 8; all) (done 2026-12-03: gate run, rc.1 tagged locally; quiet-machine measurements and rc tag push pending)
+
+### Phase 15: Embedded Mode & Ephemeral-Disk Nodes (1.1)
+**Goal**: An application can link Ostro as a library and run durable workflows from a local data directory with no external database or separate process; the same data directory can later be served by `ostro server` and grown into an RF=3 cluster; and a cluster node can run with disposable local disk, recovering from the bucket plus peers.
+**Depends on**: Phase 14
+**Requirements**: V2-15 (a, b), V2-14 (a)
+**Success Criteria** (what must be TRUE):
+  1. A Rust program using only the public embedded API (e.g. `ostro::embedded::Node::open(dir)`) deploys a module, starts runs, awaits results, and survives `kill -9` + reopen with every acknowledged run intact (crash test).
+  2. A data directory written by the embedded API is opened by `ostro server` (and vice versa) with no migration, and that node can then be joined into an RF=3 cluster.
+  3. The embedded API is documented, semver-stable (public surface listed and checked in CI), and an example crate builds in CI.
+  4. A node configured as ephemeral-disk, started with an empty data dir, restores from the bottomless bucket plus its peers and rejoins without operator steps; acknowledged runs are never lost across a full local-disk wipe of one node (tier-C test).
+  5. No customer-hosted database is required in any mode.
+**Plans**: TBD
 
 ## Progress
 
