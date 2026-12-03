@@ -334,6 +334,13 @@ struct SessionState {
     /// Last partition / meta tokens (sent as `ostro-read-after` when `tokens`).
     ptoken: BTreeMap<u16, String>,
     mtoken: Option<String>,
+    /// The last queue policy write got no success answer (timeout, transport error, `503`):
+    /// it may have applied (e.g. forwarded to the meta leader before the node that took it
+    /// died), so the session's policy value is unknown until its next acknowledged policy
+    /// write. That write supersedes it: the lost write's CAS carries a version read before
+    /// it, so it cannot apply afterwards. Policy reads are skipped meanwhile (like runs
+    /// with `terminal_maybe`); the checker only knows acknowledged writes.
+    policy_maybe: bool,
 }
 
 impl SessionState {
@@ -378,6 +385,7 @@ pub(super) async fn run_load(
                 n: 0,
                 ptoken: BTreeMap::new(),
                 mtoken: None,
+                policy_maybe: false,
             };
             let mut rep = LoadReport::default();
             for _ in 0..cfg.ops_per_session {
@@ -683,14 +691,21 @@ async fn one_op(api: &ApiClient, st: &mut SessionState, cfg: &LoadCfg, rep: &mut
                         key: st.queue.clone(),
                         value: x.body["retention_ms"].clone(),
                     });
+                    st.policy_maybe = false;
                     rep.writes_acked += 1;
                     rep.write_lat.push(t0.elapsed());
                 }
-                _ => other_answer(rep, "put policy", &r),
+                _ => {
+                    st.policy_maybe = true;
+                    other_answer(rep, "put policy", &r);
+                }
             }
         }
-        // Queue policy read.
+        // Queue policy read (none while the value is unknown, see `policy_maybe`).
         _ if roll < 90 => {
+            if st.policy_maybe {
+                return;
+            }
             let tok = cfg.tokens.then(|| st.mtoken.clone()).flatten();
             let ticket = st.s.begin_read();
             let r = call(
