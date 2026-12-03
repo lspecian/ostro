@@ -382,6 +382,9 @@ async fn start_inner(
     let count = PartitionCount::new(cfg.node.partitions)
         .ok_or_else(|| ServerError::Config("node.partitions must be at least 1".into()))?;
     let (data_dir, tempdir) = resolve_data_dir(&cfg)?;
+    // Phase 15 (15-02): an ephemeral-disk sole node restores from its bucket into an empty
+    // dir (before the lock file exists: restore only writes into an empty directory).
+    ephemeral_restore(&mut cfg, &data_dir).await?;
     // Before any other disk work (meta, node, blobs, AOT cache): one process per data dir.
     let data_lock = lock_data_dir(&data_dir)?;
     let listener = tokio::net::TcpListener::bind(cfg.api.listen)
@@ -918,6 +921,66 @@ fn resolve_data_dir(cfg: &ServerConfig) -> Result<(PathBuf, Option<TempDir>), Se
             source,
         })?;
         Ok((path, None))
+    }
+}
+
+/// Phase 15 (D-P15-7/8): `[node] disk = "ephemeral"` on a cold data dir, no peers and no
+/// `[cluster.auto_join]`, `[backup]` on: restore the bucket's latest manifest into the dir and
+/// continue its prefix with takeover. No manifest = a brand-new node (fresh start). A failed
+/// restore is fatal and empties the half-written dir (it was cold, nothing is lost).
+async fn ephemeral_restore(cfg: &mut ServerConfig, data_dir: &Path) -> Result<(), ServerError> {
+    use ostro_backup::restore::{RestoreError, RestoreOptions, RestoreSource, restore};
+    if cfg.node.disk != crate::config::DiskMode::Ephemeral
+        || cfg.node.ephemeral
+        || cfg.cluster.auto_join.is_some()
+        || !cfg.cluster.peers.is_empty()
+        || !cfg.backup.enabled()
+        || !crate::p13::joiner::dir_is_cold(data_dir)
+    {
+        return Ok(());
+    }
+    let Some(url) = cfg.backup.url.clone() else {
+        return Ok(());
+    };
+    let bcfg = cfg.backup.to_backup_config();
+    let source = RestoreSource::Url {
+        url,
+        options: ostro_backup::fence::store_options(&bcfg),
+    };
+    let mut opts = RestoreOptions::new(data_dir);
+    opts.takeover = true;
+    opts.node_id = Some(cfg.node.node_id);
+    opts.open_secret = crate::p14::reseal::env_secret_opener()
+        .map_err(|e| ServerError::Config(format!("OSTRO_SEALING_KEY: {e}")))?;
+    match restore(source, opts).await {
+        Ok(report) => {
+            info!(
+                data_dir = %data_dir.display(),
+                "ephemeral-disk restore: restored the bucket into the empty data dir ({report:?})"
+            );
+            info!("ephemeral-disk restore: continuing prefix with takeover");
+            cfg.backup.takeover = true;
+            Ok(())
+        }
+        Err(RestoreError::NoManifest(m)) => {
+            info!("ephemeral-disk restore: no backup in the bucket ({m}); starting a new node");
+            Ok(())
+        }
+        Err(e) => {
+            if let Ok(rd) = std::fs::read_dir(data_dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    let _ = if p.is_dir() {
+                        std::fs::remove_dir_all(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                }
+            }
+            Err(ServerError::Config(format!(
+                "ephemeral-disk restore from the bucket failed: {e}"
+            )))
+        }
     }
 }
 

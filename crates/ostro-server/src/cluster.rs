@@ -437,6 +437,17 @@ impl ClusterServices {
         // clock-exempt: startup step durations are reported, never used for logic.
         let t0 = std::time::Instant::now(); // clock-exempt: startup timing
 
+        // Phase 15 (15-02): an ephemeral-disk node on a cold dir joins by itself; the marker
+        // it leaves makes the marker-first path below take over unchanged.
+        if let Some(p) = p13::joiner::auto_join(cfg, data_dir)
+            .await
+            .map_err(ServerError::Config)?
+        {
+            tracing::info!(
+                node_id = p.node_id,
+                "ephemeral-disk node joined the cluster"
+            );
+        }
         // 0. Phase 13 (NB1): the join marker, first (before bind_node_id and any TLS load).
         let marker = p13::join_identity(data_dir).map_err(boot)?;
         // node_id = node.toml → marker → config: a marker's id replaces the configured one

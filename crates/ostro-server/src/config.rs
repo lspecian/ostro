@@ -167,6 +167,20 @@ pub struct NodeSection {
     pub node_id: u64,
     /// Run from a throwaway temp directory (`--ephemeral`, wired in 04-19).
     pub ephemeral: bool,
+    /// Phase 15 (D-P15-7): `persistent` (default) or `ephemeral` (the data dir may be empty
+    /// at any start: the node joins its peers or restores from `[backup]` by itself).
+    pub disk: DiskMode,
+}
+
+/// `[node] disk` (D-P15-7). Not named `ephemeral`: that is the `--ephemeral` temp-dir flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskMode {
+    /// The data directory survives restarts (default).
+    #[default]
+    Persistent,
+    /// The data directory may be lost at any restart.
+    Ephemeral,
 }
 
 impl Default for NodeSection {
@@ -176,6 +190,7 @@ impl Default for NodeSection {
             partitions: 16,
             node_id: 1,
             ephemeral: false,
+            disk: DiskMode::Persistent,
         }
     }
 }
@@ -595,6 +610,49 @@ impl ServerConfig {
         self.validate_phase13()?;
         // Phase 14 (14-01b).
         self.validate_phase14()?;
+        // Phase 15 (15-02).
+        self.validate_ephemeral_disk()?;
+        Ok(())
+    }
+
+    /// Phase 15 checks (D-P15-7): `[node] disk = "ephemeral"` and `[cluster.auto_join]`.
+    pub fn validate_ephemeral_disk(&self) -> Result<(), ConfigError> {
+        let ephemeral = self.node.disk == DiskMode::Ephemeral;
+        let aj = self.cluster.auto_join.as_ref();
+        if ephemeral && aj.is_none() && !self.backup.enabled() {
+            return Err(ConfigError::Invalid(
+                "node.disk = \"ephemeral\": an ephemeral-disk node needs [cluster.auto_join] (peers) or [backup] url (bucket); without either a lost disk loses the data".into(),
+            ));
+        }
+        let Some(a) = aj else { return Ok(()) };
+        if !ephemeral {
+            return Err(ConfigError::Invalid(
+                "[cluster.auto_join] needs [node] disk = \"ephemeral\" (a persistent node joins once with `ostro cluster join`)".into(),
+            ));
+        }
+        if !self.cluster.peers.is_empty() {
+            return Err(ConfigError::Invalid(
+                "[cluster.auto_join] cannot be combined with [[cluster.peers]]: a static cluster does not join".into(),
+            ));
+        }
+        if a.seed.trim().is_empty() || a.ca_hash.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "cluster.auto_join.seed and cluster.auto_join.ca_hash are required".into(),
+            ));
+        }
+        if self.cluster.advertise.iter().all(|s| s.trim().is_empty()) {
+            return Err(ConfigError::Invalid(
+                "cluster.auto_join needs cluster.advertise: the advertised address identifies the node so its replacement can take over its seat".into(),
+            ));
+        }
+        let n = usize::from(a.token.is_some())
+            + usize::from(a.token_file.is_some())
+            + usize::from(a.token_env.is_some());
+        if n != 1 {
+            return Err(ConfigError::Invalid(
+                "cluster.auto_join needs exactly one of token, token_file, token_env".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -1659,6 +1717,78 @@ pub struct ClusterSection {
     pub max_concurrent_moves: u32,
     /// MetaPeer gRPC encode/decode limit in bytes (Pitfall 4, 13-05; default 256 MiB).
     pub meta_max_message_bytes: u64,
+    /// Phase 15 (D-P15-7): `[cluster.auto_join]`, how an ephemeral-disk node finds its
+    /// cluster on an empty data dir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_join: Option<AutoJoinSection>,
+}
+
+/// `[cluster.auto_join]` (Phase 15): join an existing cluster by itself on an empty data
+/// dir. The node is identified by `[cluster] advertise` (D-P15-9); exactly one of `token`,
+/// `token_file`, `token_env` carries the join token.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoJoinSection {
+    /// Seed URL (`https://host:7700`).
+    pub seed: String,
+    /// Pinned CA hash (`sha256:<hex>`).
+    pub ca_hash: String,
+    /// Inline join token (redacted by `--print-config`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<SecretString>,
+    /// File holding the join token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+    /// Environment variable holding the join token (read at boot).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    /// Advertised API address override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertise_api: Option<String>,
+    /// Advertised replication address override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertise_repl: Option<String>,
+}
+
+impl AutoJoinSection {
+    /// The join token from whichever source is configured. Errors never contain the token.
+    pub fn resolve_token(&self) -> Result<String, ConfigError> {
+        if let Some(t) = &self.token {
+            let t = t.expose().trim();
+            if let Some(name) = t.strip_prefix(SecretString::ENV_PREFIX) {
+                return Self::from_env("cluster.auto_join.token", name.trim());
+            }
+            return Ok(t.to_owned());
+        }
+        if let Some(f) = &self.token_file {
+            let raw = std::fs::read_to_string(f).map_err(|e| {
+                ConfigError::Invalid(format!("cluster.auto_join.token_file {}: {e}", f.display()))
+            })?;
+            let t = raw.trim();
+            if t.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "cluster.auto_join.token_file {} is empty",
+                    f.display()
+                )));
+            }
+            return Ok(t.to_owned());
+        }
+        if let Some(name) = &self.token_env {
+            return Self::from_env("cluster.auto_join.token_env", name);
+        }
+        Err(ConfigError::Invalid(
+            "cluster.auto_join needs token, token_file or token_env".into(),
+        ))
+    }
+
+    fn from_env(key: &str, name: &str) -> Result<String, ConfigError> {
+        match std::env::var(name) {
+            Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
+            _ => Err(ConfigError::Invalid(format!(
+                "{key}: environment variable {name} is not set"
+            ))),
+        }
+    }
 }
 
 impl Default for ClusterSection {
@@ -1680,6 +1810,7 @@ impl Default for ClusterSection {
             leader_rebalance_interval: FriendlyDuration::from_secs(300),
             max_concurrent_moves: 2,
             meta_max_message_bytes: 256 * MIB,
+            auto_join: None,
         }
     }
 }

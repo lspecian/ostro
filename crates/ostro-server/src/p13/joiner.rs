@@ -61,7 +61,7 @@ use super::{
     BootMode, ConfView, DataDirProbe, JoinArgs, JoinMarker, JoinPrepared, JoinedTls,
     VoterCheckPhase,
 };
-use crate::config::ServerConfig;
+use crate::config::{DiskMode, ServerConfig};
 use crate::tls::ca::write_atomic;
 
 /// The join marker file in the data dir (RESERVATIONS §11).
@@ -195,7 +195,7 @@ pub fn write_identity(data_dir: &Path, node_id: u64, cluster_id: &str) -> Result
 
 /// Whether `data_dir` holds partition data (a state store or WAL segment), as `cluster.rs`
 /// decides it.
-fn partition_data_exists(data_dir: &Path) -> bool {
+pub(crate) fn partition_data_exists(data_dir: &Path) -> bool {
     let non_empty = |d: PathBuf| {
         std::fs::read_dir(d)
             .map(|mut rd| rd.next().is_some())
@@ -331,7 +331,99 @@ pub fn boot_mode(cfg: &ServerConfig, probe: &DataDirProbe) -> Result<BootMode, B
             }
             Ok(BootMode::Joiner)
         }
-        None => Ok(BootMode::Fresh),
+        None => {
+            // 15-02: a lost disk must never turn a cluster member into a fresh single voter.
+            if cfg.node.disk == DiskMode::Ephemeral
+                && (!cfg.cluster.peers.is_empty() || cfg.cluster.auto_join.is_some())
+            {
+                return Err(BootError::EphemeralMustJoin);
+            }
+            Ok(BootMode::Fresh)
+        }
+    }
+}
+
+/// Whether `dir` holds no node state at all: no join marker, no node.toml, no meta and no
+/// partition data (an ephemeral-disk node's cold start).
+pub(crate) fn dir_is_cold(dir: &Path) -> bool {
+    let non_empty = |d: PathBuf| {
+        std::fs::read_dir(d)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false)
+    };
+    !dir.join(MARKER_FILE).exists()
+        && !dir.join("node.toml").exists()
+        && !non_empty(dir.join("meta"))
+        && !partition_data_exists(dir)
+}
+
+/// Whether a join error will not heal by waiting (bad token, wrong pin, level mismatch).
+fn join_error_is_permanent(e: &str) -> bool {
+    ["HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404"]
+        .iter()
+        .any(|s| e.contains(s))
+        || e.contains("does not match --ca-hash")
+        || e.contains(PIN_NOT_IN_CHAIN)
+        || e.contains("finalized at feature level")
+        || e.contains("already holds a cluster node's metadata")
+        || e.starts_with("invalid")
+}
+
+/// Ephemeral-disk boot (15-02, D-P15-7): on a cold data dir with `[cluster.auto_join]`, join
+/// the cluster through the seed (new node id; the seed replaces a dead twin advertising the
+/// same cluster address, D-P15-9) and leave the marker for the normal marker-first boot.
+/// `Ok(None)` = nothing to do. Transient refusals retry every 2 s until `join_timeout`.
+pub async fn auto_join(
+    cfg: &ServerConfig,
+    data_dir: &Path,
+) -> Result<Option<JoinPrepared>, String> {
+    let Some(aj) = cfg.cluster.auto_join.as_ref() else {
+        return Ok(None);
+    };
+    if cfg.node.disk != DiskMode::Ephemeral || !dir_is_cold(data_dir) {
+        return Ok(None);
+    }
+    let token = aj.resolve_token().map_err(|e| e.to_string())?;
+    let args = JoinArgs {
+        seed: aj.seed.clone(),
+        token,
+        ca_hash: aj.ca_hash.clone(),
+        data_dir: Some(data_dir.to_path_buf()),
+        config: None,
+        advertise_api: aj
+            .advertise_api
+            .clone()
+            .or_else(|| non_wildcard(cfg.api.listen)),
+        advertise_cluster: cfg.cluster.advertise.first().cloned(),
+        advertise_repl: aj
+            .advertise_repl
+            .clone()
+            .or_else(|| cfg.cluster.replication_listen.and_then(non_wildcard)),
+        no_start: true,
+        replace_same_advertise: true,
+    };
+    let timeout = cfg.cluster.join_timeout.get();
+    let started = std::time::Instant::now(); // clock-exempt: bounded retry window
+    let scrub = |s: String| s.replace(&args.token, "[token]");
+    loop {
+        match run_join(args.clone()).await {
+            Ok(p) => return Ok(Some(p)),
+            Err(e) => {
+                let e = scrub(e);
+                if join_error_is_permanent(&e) {
+                    return Err(format!("auto_join: {e}"));
+                }
+                if started.elapsed() >= timeout {
+                    return Err(format!(
+                        "auto_join: could not join {} within {}: {e}",
+                        aj.seed, cfg.cluster.join_timeout
+                    ));
+                }
+                warn!(seed = %aj.seed, error = %e, "auto_join: not joined yet, retrying");
+                // clock-exempt: real-time wait between join attempts
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
     }
 }
 

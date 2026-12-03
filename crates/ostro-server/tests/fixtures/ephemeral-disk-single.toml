@@ -1,0 +1,6 @@
+[node]
+disk = "ephemeral"
+
+[backup]
+url = "s3://ostro-bucket/prod"
+region = "us-east-1"

@@ -150,6 +150,13 @@ pub enum BootError {
         /// The data dir.
         data_dir: String,
     },
+    /// 15-02: an ephemeral-disk node on an empty data dir with peers must join, never start
+    /// as a fresh single voter.
+    #[error(
+        "ephemeral-disk node on an empty data dir must join its cluster: set [cluster.auto_join] \
+         or run `ostro cluster join`; refusing to start as a fresh single voter"
+    )]
+    EphemeralMustJoin,
     /// 13-09: the join marker could not be read or is malformed.
     #[error("join marker {path}: {reason}; re-run `ostro cluster join`")]
     BadJoinMarker {

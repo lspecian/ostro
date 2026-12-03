@@ -1,0 +1,10 @@
+[node]
+disk = "ephemeral"
+
+[cluster]
+advertise = ["ostro-1.ostro.svc:7701"]
+
+[cluster.auto_join]
+seed = "https://ostro-0.ostro.svc:7700"
+ca_hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+token_env = "OSTRO_JOIN_TOKEN"
