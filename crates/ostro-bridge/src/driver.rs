@@ -270,16 +270,17 @@ impl Bridge {
     pub async fn shutdown(&self, grace: Duration) {
         let sh = &self.shared;
         sh.closed.store(true, Ordering::Release);
-        let deadline = Instant::now() + grace;
-        while !sh.registry.is_empty() && Instant::now() < deadline {
+        let deadline = Instant::now() + grace; // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
+        let before = |d: Instant| Instant::now() < d; // clock-exempt: monotonic
+        while !sh.registry.is_empty() && before(deadline) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let cancelled = sh.registry.cancel_all();
         if cancelled > 0 {
             tracing::info!(cancelled, "bridge shutdown cancelled in-flight effects");
         }
-        let exit_deadline = Instant::now() + Duration::from_secs(1);
-        while !sh.registry.is_empty() && Instant::now() < exit_deadline {
+        let exit_deadline = Instant::now() + Duration::from_secs(1); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
+        while !sh.registry.is_empty() && before(exit_deadline) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -341,7 +342,7 @@ async fn run_effect(
 ) {
     let kind = effect.kind();
     let op = effect.op;
-    let started = Instant::now();
+    let started = Instant::now(); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     let ctx = EffectCtx {
         cluster_id: base.cluster_id,
         partition: base.partition,

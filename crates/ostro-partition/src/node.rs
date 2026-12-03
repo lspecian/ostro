@@ -131,8 +131,7 @@ pub struct NodeConfig {
 
 impl NodeConfig {
     /// Defaults: node id 1, default store/machine/WAL/leader configs, [`LocalLeadership`],
-    /// [`SystemClock`], [`StartMode::Leader`], no assignment source ([`LocalAssignments`]).
-    /// // clock-exempt: doc ref
+    /// [`SystemClock`], [`StartMode::Leader`], no assignment source ([`LocalAssignments`]) (clock-exempt: doc reference).
     pub fn new(data_dir: PathBuf, partitions: PartitionCount) -> Self {
         Self {
             data_dir,

@@ -249,7 +249,7 @@ async fn build(
         name: conn.name.clone(),
         kind: conn.kind.clone(),
         raw: conn.config.clone(),
-        built: Instant::now(),
+        built: Instant::now(), // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         scrub,
     };
     let statements = ddl(cfg.dialect, &cfg.effects_table);

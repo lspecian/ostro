@@ -221,7 +221,7 @@ impl std::fmt::Debug for RouteCore {
 
 fn now() -> Instant {
     // clock-exempt: request deadlines and forward latency are wall-time budgets.
-    Instant::now()
+    Instant::now() // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
 }
 
 fn current_meta() -> RequestMeta {

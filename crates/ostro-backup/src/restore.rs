@@ -808,7 +808,7 @@ pub async fn restore(
             ));
         }
         // clock-exempt: the operator tool's MemberState changed_at_ms (no injected clock here)
-        let now_ms = ostro_partition::Clock::now_ms(&ostro_partition::SystemClock);
+        let now_ms = ostro_partition::Clock::now_ms(&ostro_partition::SystemClock); // clock-exempt: wall-clock timestamp at the process boundary (no injected clock in this path).
         return crate::cluster_restore::restore_detected(store, opts, described, now_ms, bucket)
             .await;
     }

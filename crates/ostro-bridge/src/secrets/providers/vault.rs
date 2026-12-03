@@ -283,7 +283,7 @@ impl VaultProvider {
     /// refresh, or it is the session `stale` (which just got a 403).
     async fn session(&self, stale: Option<u64>) -> Result<(Arc<VaultClient>, u64), ProviderError> {
         let mut st = self.state.lock().await;
-        let now = Instant::now();
+        let now = Instant::now(); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         if let Some(s) = &st.current {
             let fresh = s.refresh_at.is_none_or(|t| now < t);
             if fresh && Some(s.generation) != stale {

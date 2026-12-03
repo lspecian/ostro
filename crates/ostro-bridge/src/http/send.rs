@@ -85,7 +85,7 @@ pub const COMPRESSED_REFUSED: &str = "compressed response refused for templated 
 
 /// Wall-clock nanoseconds since the Unix epoch.
 fn now_nanos() -> u64 {
-    SystemTime::now()
+    SystemTime::now() // clock-exempt: wall-clock timestamp at the process boundary (no injected clock in this path).
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
         .unwrap_or(0)
@@ -270,7 +270,7 @@ impl Plan<'_> {
                 format!("{FP_BEFORE_SEND} failpoint"),
             ));
         }
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + self.timeout; // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         let timed_out = || {
             AttemptError::Transport(
                 Transport::Timeout,

@@ -542,7 +542,7 @@ async fn wait_successor(cp: &ServerControlPlane, p: PartitionId, deadline: tokio
     let me = cp.cfg.node.node_id;
     // clock-exempt: bounded wait inside a long-poll deadline.
     let until =
-        (tokio::time::Instant::now() + cp.cfg.replication.session_timeout.get() * 2).min(deadline);
+        (tokio::time::Instant::now() + cp.cfg.replication.session_timeout.get() * 2).min(deadline); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     loop {
         let leader = cp
             .meta
@@ -553,7 +553,8 @@ async fn wait_successor(cp: &ServerControlPlane, p: PartitionId, deadline: tokio
             return;
         }
         // clock-exempt: bounded wait inside a long-poll deadline.
-        if tokio::time::Instant::now() >= until {
+        let expired = tokio::time::Instant::now() >= until; // clock-exempt: monotonic
+        if expired {
             return;
         }
         tokio::time::sleep(SUCCESSOR_POLL).await;

@@ -62,12 +62,12 @@ impl<K: Eq + Hash + Clone> TtlCache<K> {
 
     /// A copy of the live value for `key`, if any.
     pub fn get(&self, key: &K) -> Option<SecretBox<[u8]>> {
-        self.get_at(key, Instant::now())
+        self.get_at(key, Instant::now()) // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     }
 
     /// Caches `value` for `key` (replacing and zeroizing any previous value).
     pub fn insert(&self, key: K, value: Zeroizing<Vec<u8>>) {
-        self.insert_at(key, value, Instant::now());
+        self.insert_at(key, value, Instant::now()); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     }
 
     /// Removes (and zeroizes) every entry.
@@ -82,7 +82,7 @@ impl<K: Eq + Hash + Clone> TtlCache<K> {
 
     /// Sweeps (and zeroizes) expired entries; returns how many were removed.
     pub fn evict_expired(&self) -> usize {
-        self.evict_expired_at(Instant::now())
+        self.evict_expired_at(Instant::now()) // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     }
 
     /// Number of stored entries (live or not yet swept).
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn hit_until_ttl_then_expired_and_removed() {
         let c = TtlCache::<String>::new(Duration::from_secs(30));
-        let t0 = Instant::now();
+        let t0 = Instant::now(); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         assert!(c.get_at(&"k".into(), t0).is_none());
         c.insert_at("k".into(), z(b"cached-secret-1"), t0);
         let v = c.get_at(&"k".into(), t0 + Duration::from_secs(29)).unwrap();
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn insert_replaces_and_sweeps_expired() {
         let c = TtlCache::<String>::new(Duration::from_secs(10));
-        let t0 = Instant::now();
+        let t0 = Instant::now(); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         c.insert_at("a".into(), z(b"value-a-1"), t0);
         c.insert_at("a".into(), z(b"value-a-2"), t0);
         assert_eq!(
@@ -195,7 +195,7 @@ mod tests {
         assert!(off.get(&"k".into()).is_none());
 
         let c = TtlCache::<usize>::new(Duration::from_secs(60));
-        let t0 = Instant::now();
+        let t0 = Instant::now(); // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
         for i in 0..MAX_ENTRIES + 10 {
             c.insert_at(i, z(b"v"), t0);
         }

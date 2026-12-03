@@ -247,7 +247,7 @@ async fn autocommit(entry: &PoolEntry, job: &Job<'_>) -> Result<OpOutput, Failur
 }
 
 fn now_nanos() -> u64 {
-    SystemTime::now()
+    SystemTime::now() // clock-exempt: wall-clock timestamp at the process boundary (no injected clock in this path).
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }

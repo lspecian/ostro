@@ -497,7 +497,7 @@ impl ReadEnv for NodeReadEnv<'_> {
     fn now(&self) -> Instant {
         // clock-exempt: the lease is measured on the monotonic clock (D-P13-15), like the
         // 13-05 anchor it is compared with.
-        Instant::now()
+        Instant::now() // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
     }
 
     fn session_timeout(&self) -> Duration {

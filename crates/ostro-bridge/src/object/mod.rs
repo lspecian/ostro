@@ -178,7 +178,7 @@ impl std::fmt::Debug for ObjectConnector {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now()
+    SystemTime::now() // clock-exempt: wall-clock timestamp at the process boundary (no injected clock in this path).
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
@@ -310,7 +310,7 @@ impl ObjectConnector {
             name.to_owned(),
             Cached {
                 config: conn.config,
-                built: Instant::now(),
+                built: Instant::now(), // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
                 backend: backend.clone(),
             },
         );

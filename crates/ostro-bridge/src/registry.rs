@@ -82,7 +82,7 @@ impl EffectRegistry {
             key,
             TaskEntry {
                 cancel: cancel.clone(),
-                started_at: Instant::now(),
+                started_at: Instant::now(), // clock-exempt: monotonic duration/deadline, not a replicated timestamp.
                 kind,
                 id,
             },
