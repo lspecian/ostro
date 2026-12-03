@@ -226,6 +226,7 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 - **V2-12**: Native worker protocol (non-Wasm SDKs) for native dependencies
 - **V2-13**: Partition splitting / re-sharding
 - **V2-14**: Diskless / object-storage-native operation (user request 2026-12-03): (a) ephemeral-disk mode — local NVMe is only a cache, the object-store bucket is the source of truth, a replaced node restores from the bucket + peers, never from its old disk; (b) research an object-storage WAL (e.g. S3 Express One Zone, conditional-write fencing) as an alternative commit path, with latency/cost model against the 1.0 targets (p99 commit < 20 ms RF=3, >= 10k steps/s); (c) export of terminal run history (runs, steps, timings, failures) to Apache Iceberg tables from the bottomless segments for analytics
+- **V2-15**: Embedded library mode, no external database (user request 2026-12-03; the reason Ostro exists vs DBOS-style Postgres-backed libraries): (a) stable embedded Rust API (e.g. `ostro::embedded::Node::open(dir)`) running engine + partition log + meta in the app process on a local data dir, single node; (b) same on-disk format as the server so an embedded deployment can move to a cluster (RF=3) without rewriting workflows or migrating data; (c) in-process bindings for Python and TypeScript SDKs (native steps over the embedded node, DBOS-style ergonomics, Ostro's own log instead of Postgres); pairs with V2-14 (embedded node + bucket survives machine loss). Never requires a customer-hosted database
 
 ## Out of Scope
 
