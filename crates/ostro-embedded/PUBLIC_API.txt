@@ -1,0 +1,81 @@
+error.rs: #[non_exhaustive] pub enum Error
+error.rs: variant Error::Closed
+error.rs: variant Error::ClusterMember(String)
+error.rs: variant Error::Config(String)
+error.rs: variant Error::DirInUse(PathBuf)
+error.rs: variant Error::Internal(String)
+error.rs: variant Error::InvalidArgument(String)
+error.rs: variant Error::NotFound(String)
+error.rs: variant Error::Timeout
+lib.rs: pub use error::Error
+lib.rs: pub use node::{Node, NodeBuilder}
+lib.rs: pub use serde_json as json
+lib.rs: pub use types::{ DeployedWorkflow, Module, Outcome, RunFilter, RunId, RunStatus, RunSummary, StartRun, }
+node.rs: #[non_exhaustive] pub struct NodeBuilder
+node.rs: [impl NodeBuilder] pub async fn open(self) -> Result<Node, Error>
+node.rs: [impl NodeBuilder] pub fn http_listen(mut self, addr: SocketAddr) -> Self
+node.rs: [impl NodeBuilder] pub fn partitions(mut self, partitions: u16) -> Self
+node.rs: [impl NodeBuilder] pub fn retention(mut self, retention: Duration) -> Self
+node.rs: [impl Node] pub async fn await_result(&self, id: &RunId, timeout: Duration) -> Result<Outcome, Error>
+node.rs: [impl Node] pub async fn cancel(&self, id: &RunId) -> Result<(), Error>
+node.rs: [impl Node] pub async fn close(self) -> Result<(), Error>
+node.rs: [impl Node] pub async fn deploy(&self, module: Module) -> Result<Vec<DeployedWorkflow>, Error>
+node.rs: [impl Node] pub async fn get_run(&self, id: &RunId) -> Result<RunSummary, Error>
+node.rs: [impl Node] pub async fn list_runs(&self, filter: RunFilter) -> Result<Vec<RunSummary>, Error>
+node.rs: [impl Node] pub async fn open(dir: impl Into<PathBuf>) -> Result<Node, Error>
+node.rs: [impl Node] pub async fn signal( &self, id: &RunId, name: &str, payload: serde_json::Value, ) -> Result<(), Error>
+node.rs: [impl Node] pub async fn start_run(&self, req: StartRun) -> Result<RunId, Error>
+node.rs: [impl Node] pub fn builder(dir: impl Into<PathBuf>) -> NodeBuilder
+node.rs: [impl Node] pub fn data_dir(&self) -> &Path
+node.rs: [impl Node] pub fn http_addr(&self) -> SocketAddr
+node.rs: pub struct Node
+types.rs: #[non_exhaustive] pub enum Outcome
+types.rs: #[non_exhaustive] pub enum RunStatus
+types.rs: #[non_exhaustive] pub struct DeployedWorkflow
+types.rs: #[non_exhaustive] pub struct Module
+types.rs: #[non_exhaustive] pub struct RunFilter
+types.rs: #[non_exhaustive] pub struct RunSummary
+types.rs: #[non_exhaustive] pub struct StartRun
+types.rs: [impl Module] pub fn new(name: impl Into<String>, wasm: impl Into<Vec<u8>>) -> Self
+types.rs: [impl RunFilter] pub fn limit(mut self, limit: usize) -> Self
+types.rs: [impl RunFilter] pub fn new() -> Self
+types.rs: [impl RunFilter] pub fn status(mut self, status: RunStatus) -> Self
+types.rs: [impl RunFilter] pub fn workflow(mut self, workflow: impl Into<String>) -> Self
+types.rs: [impl RunStatus] pub fn is_terminal(self) -> bool
+types.rs: [impl StartRun] pub fn new(workflow: impl Into<String>, input: serde_json::Value) -> Self
+types.rs: [impl StartRun] pub fn with_delay(mut self, delay: Duration) -> Self
+types.rs: [impl StartRun] pub fn with_idempotency_key(mut self, key: impl Into<String>) -> Self
+types.rs: [impl StartRun] pub fn with_queue(mut self, queue: impl Into<String>) -> Self
+types.rs: [impl StartRun] pub fn with_tag(mut self, tag: impl Into<String>) -> Self
+types.rs: field pub created_at_ms: u64
+types.rs: field pub delay: Option<Duration>
+types.rs: field pub idempotency_key: Option<String>
+types.rs: field pub input: serde_json::Value
+types.rs: field pub limit: usize
+types.rs: field pub module_sha256: String
+types.rs: field pub name: String
+types.rs: field pub queue: Option<String>
+types.rs: field pub result: Option<serde_json::Value>
+types.rs: field pub run_id: RunId
+types.rs: field pub status: Option<RunStatus>
+types.rs: field pub status: RunStatus
+types.rs: field pub tags: Vec<String>
+types.rs: field pub version: u32
+types.rs: field pub wasm: Vec<u8>
+types.rs: field pub workflow: Option<String>
+types.rs: field pub workflow: String
+types.rs: pub struct RunId(String)
+types.rs: variant Outcome::Cancelled
+types.rs: variant Outcome::Completed(serde_json::Value)
+types.rs: variant Outcome::Failed(serde_json::Value)
+types.rs: variant Outcome::Pending(RunStatus)
+types.rs: variant Outcome::Terminated
+types.rs: variant RunStatus::Cancelled
+types.rs: variant RunStatus::Completed
+types.rs: variant RunStatus::ContinuedAsNew
+types.rs: variant RunStatus::Failed
+types.rs: variant RunStatus::Ready
+types.rs: variant RunStatus::Running
+types.rs: variant RunStatus::Scheduled
+types.rs: variant RunStatus::Terminated
+types.rs: variant RunStatus::TimedOut

@@ -324,7 +324,8 @@ impl Node {
         })
     }
 
-    /// List runs matching `filter`, oldest first.
+    /// List runs matching `filter`, oldest first. The returned summaries have
+    /// `result == None`; use [`Node::get_run`] to read a run's result.
     pub async fn list_runs(&self, filter: RunFilter) -> Result<Vec<RunSummary>, Error> {
         let cp = self.control().await?;
         let mut out = Vec::new();

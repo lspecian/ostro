@@ -34,7 +34,10 @@
 //!
 //! Everything public is defined in this crate; no internal Ostro type appears in a
 //! signature. Structs and enums are `#[non_exhaustive]` and gain fields and variants in
-//! minor releases.
+//! minor releases. Removing an item or changing a signature needs a major version bump;
+//! adding an item needs `crates/ostro-embedded/PUBLIC_API.txt` regenerated in the same
+//! commit (`bash scripts/check-embedded-api.sh --update`; CI runs the check). The minimum
+//! supported Rust version is the workspace `rust-version`.
 
 mod error;
 mod node;

@@ -220,7 +220,9 @@ pub struct RunSummary {
     pub created_at_ms: u64,
     /// Tags.
     pub tags: Vec<String>,
-    /// JSON result of a completed run.
+    /// JSON result of a completed run. Only filled by [`Node::get_run`](crate::Node::get_run);
+    /// rows from [`Node::list_runs`](crate::Node::list_runs) always have `None` (list rows
+    /// carry no result, call `get_run` for it).
     pub result: Option<serde_json::Value>,
 }
 

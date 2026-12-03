@@ -550,7 +550,7 @@ Plans:
 - [x] 15-02-PLAN.md — `[node] disk = "ephemeral"` + `[cluster.auto_join]`: boot rule, automatic join on an empty dir, sole-node bucket restore, config fixtures (W2)
 - [x] 15-04-PLAN.md — Embedded kill -9 + reopen crash test with an acked-run oracle (W2)
 - [x] 15-05-PLAN.md — Server<->embedded data-dir round trip (tier A) and embedded dir grown to RF=3 (tier C) (W2)
-- [ ] 15-06-PLAN.md — Public-API snapshot gate, compile test, out-of-workspace example crate, CI hunks (W2)
+- [x] 15-06-PLAN.md — Public-API snapshot gate, compile test, out-of-workspace example crate, CI hunks (W2)
 - [ ] 15-07-PLAN.md — docs/embedded.md and docs/ephemeral-disk.md with snippet-checked code (W3)
 - [ ] 15-08-PLAN.md — Tier C: wipe one node's disk in a 3-node cluster, rejoin, no lost acked runs (W3)
 - [ ] 15-09-PLAN.md — Gate: ci-local steps, CHANGELOG, evidence, requirement ticks (W4)
