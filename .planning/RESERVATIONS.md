@@ -399,6 +399,8 @@ Every meta record ends with `ext: Vec<u8>` in one codec: `varint(tag u32) ‖ va
 | Crates / dirs | `fuzz/` (separate workspace, crate `ostro-fuzz`), `ostro-jepsen`, `deploy/helm/ostro`, `deploy/image` | exists (P14) |
 | Id prefixes | `otk_` (API tokens; `wkr_` = Phase 7 worker tokens) | exists (P14 / P7) |
 | Config keys | `[node] disk` (`persistent`/`ephemeral`), `[cluster.auto_join]` (`seed`, `ca_hash`, `token`, `token_file`, `token_env`, `advertise_api`, `advertise_repl`) | exists (P15, 15-02) |
+| Crate | `ostro-embedded` (embedded facade; `crates/ostro-embedded/PUBLIC_API.txt` is the surface snapshot) | exists (P15, 15-01/15-06) |
+| Proto field + CLI flag | `JoinRequest.replace_same_advertise` (prost tag 6, REST default false); `ostro cluster join --replace-same-advertise` | exists (P15, 15-03) |
 | Metric prefixes | `ostro_auth_`, `ostro_audit_`, `ostro_tenant_` | exists (P14) |
 | Crate | `ostro-fuzz-targets` (`publish = false`; fuzz target logic + stable corpus replay in the main workspace, D-P14-17) | exists (P14 (14-01)) |
 | gRPC service | `ostro.api.v1.Security` (next to the reserved `Tenants`, `ApiTokens`, `Audit`) | exists (P14 (D-P14-29)) |

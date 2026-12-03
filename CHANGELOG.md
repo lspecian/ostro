@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (1.1)
+
+### Embedded mode and ephemeral-disk nodes (Phase 15)
+- New crate `ostro-embedded`: link Ostro as a library (`Node`/`NodeBuilder`), durable runs from
+  a local data directory with no external database. Public surface snapshot-checked in CI
+  (`crates/ostro-embedded/PUBLIC_API.txt`); data dirs are interchangeable with `ostro server`
+  and can be grown to RF 3 ([docs/embedded.md](docs/embedded.md)).
+- Ephemeral-disk nodes: `[node] disk = "ephemeral"` and `[cluster.auto_join]` let a node start
+  on an empty data dir, restore from the bucket and rejoin ([docs/ephemeral-disk.md](docs/ephemeral-disk.md)).
+- `ostro cluster join --replace-same-advertise` and the additive `JoinRequest.replace_same_advertise`
+  (REST default false, proto field 6): a dead member with the same advertised address is replaced;
+  a live twin is refused. Storage format v0.1 and WIT `ostro:runtime@0.1.0` unchanged.
+
 ## 1.0.0-rc.1 (release candidate, local tag; not published)
 
 First 1.0 release candidate. Everything that can be proven on a developer machine and on

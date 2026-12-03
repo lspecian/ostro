@@ -385,6 +385,32 @@ fuzz_nightly_present() {
 
 check_helm() { bash scripts/helm-check.sh; }
 check_docs() { bash scripts/docs-check.sh; }
+check_embedded_api() { bash scripts/check-embedded-api.sh && bash scripts/check-embedded-api.sh --self-test; }
+check_embedded_example() { bash scripts/build-embedded-example.sh; }
+
+# 15-04/15-05 (V2-15): embedded kill -9 + reopen, public surface test, and the embedded <->
+# server data-dir round trip (tier A). Keep in sync with ci.yml.
+check_embedded_crash() {
+  local out rc=0
+  timeout 2700 cargo test -p ostro-embedded --locked --test crash_kill9 --test embedded_basic --test surface || return 1
+  out="$(cargo test -p ostro --locked --test embedded_roundtrip -- --test-threads=1 --nocapture 2>&1)" || rc=$?
+  echo "$out"; [[ "$rc" -eq 0 ]] || return 1
+  grep -Eq 'test result: ok\. 1 passed' <<<"$out" || { echo "embedded_roundtrip: expected 1 passed"; return 1; }
+}
+
+# 15-05 (V2-15): embedded data dir served by ostro and grown to RF 3, tier C (no test services).
+check_embedded_grow() {
+  local out rc=0
+  cargo build -p ostro --features failpoints --target-dir target/failpoints --locked || return 1
+  out="$(OSTRO_P13_REPORT_DIR="${OSTRO_P13_REPORT_DIR:-$ROOT/target/p13-reports}" \
+    cargo test --release -p ostro-repl-conformance --features failpoints --locked \
+      --test process_embedded_grow -- --ignored --test-threads=1 --nocapture 2>&1)" || rc=$?
+  echo "$out"
+  [[ "$rc" -eq 0 ]] || return 1
+  grep -Eq 'test result: ok\. 1 passed' <<<"$out" || { echo "process_embedded_grow: expected 1 passed"; return 1; }
+  if grep -q 'SKIP:' <<<"$out"; then echo "process_embedded_grow skipped"; return 1; fi
+}
+
 
 # 14-11/14-12 (DIST-01): reproducible release tarballs + install.sh against a local server,
 # then the FROM scratch image (OCI layout, verified). musl leg only: the musl release build
@@ -462,6 +488,19 @@ check_cluster_restore() {
   [[ "$rc" -eq 0 ]] || return 1
   grep -Eq 'test result: ok\. 2 passed' <<<"$out" || { echo "process_cluster_restore: expected 2 passed"; return 1; }
   if grep -q 'SKIP:' <<<"$out"; then echo "process_cluster_restore skipped"; return 1; fi
+}
+
+# 15-08 (V2-14): ephemeral-disk wipe, tier C (no SeaweedFS needed).
+check_ephemeral_disk() {
+  local out rc=0
+  cargo build -p ostro --features failpoints --target-dir target/failpoints --locked || return 1
+  out="$(OSTRO_P13_REPORT_DIR="${OSTRO_P13_REPORT_DIR:-$ROOT/target/p13-reports}" \
+    cargo test --release -p ostro-repl-conformance --features failpoints --locked \
+      --test process_ephemeral_disk -- --ignored --test-threads=1 --nocapture 2>&1)" || rc=$?
+  echo "$out"
+  [[ "$rc" -eq 0 ]] || return 1
+  grep -Eq 'test result: ok\. 3 passed' <<<"$out" || { echo "process_ephemeral_disk: expected 3 passed"; return 1; }
+  if grep -q 'SKIP:' <<<"$out"; then echo "process_ephemeral_disk skipped"; return 1; fi
 }
 
 # Rust guest SDK (plan 04-20): a separate cargo workspace (sdks/rust, no committed lock,
@@ -860,6 +899,9 @@ step "replication mutant matrix" check_repl_mutants
 step "Phase 13 mutant matrix" check_p13_mutants
 step "engine wit-next-fixture suite" check_wit_next_fixture
 step "Phase 13 tier C (multi-process)" check_p13_tier_c
+step "embedded crash + round trip" check_embedded_crash
+step "embedded grow (tier C)" check_embedded_grow
+step "ephemeral-disk wipe (tier C)" check_ephemeral_disk
 if [[ "$RUN_TEST_SERVICES" -eq 1 ]]; then
   step "kafka legs (broker)" check_kafka_legs
   step "whole-cluster restore (tier C)" check_cluster_restore
@@ -889,6 +931,8 @@ step "one log path + P12 grep gates" check_one_log_path
 step "P13 grep gates" check_p13_gates
 step "P14 grep gates" check_p14_gates
 step "docs check" check_docs
+step "embedded api surface" check_embedded_api
+step "embedded example" check_embedded_example
 step "helm check" check_helm
 if [[ -f "$WORKFLOW" ]]; then
   step "workflow validation" check_workflow

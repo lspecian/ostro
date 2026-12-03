@@ -225,6 +225,8 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 - **V2-11**: Kubernetes operator
 - **V2-12**: Native worker protocol (non-Wasm SDKs) for native dependencies
 - **V2-13**: Partition splitting / re-sharding
+- **V2-14**: Ephemeral-disk nodes. (a) [x] a node's local disk is only a cache: empty data dir restores from the bucket + peers and rejoins without operator steps, acked runs never lost (15-02/15-03/15-08; evidence: `process_ephemeral_disk` 3 passed in the 15-09 full gate at 9e7ec240 + `p15_replace_join`/`p15_ephemeral_disk`, see `.planning/phases/15-embedded-mode-ephemeral-disk/15-VALIDATION.md`). (b), (c) open.
+- **V2-15**: Embedded mode. (a) [x] Ostro as a Rust library (`ostro-embedded`) with no external database, durable across `kill -9` + reopen (15-01/15-04; `crash_kill9`, public surface gate, example crate, docs). (b) [x] the same data dir is served by `ostro server` and grown to RF 3 with no migration (15-05; `embedded_roundtrip`, `process_embedded_grow`). (c) open.
 
 ## Out of Scope
 
