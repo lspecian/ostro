@@ -545,7 +545,7 @@ Plans:
 **Plans**: 9 plans (4 waves)
 
 Plans:
-- [ ] 15-01-PLAN.md — `ostro-embedded` crate: Node/NodeBuilder facade over `Server::start`, own non-exhaustive types, open/deploy/run/await/signal/list/close tests (W1)
+- [x] 15-01-PLAN.md — `ostro-embedded` crate: Node/NodeBuilder facade over `Server::start`, own non-exhaustive types, open/deploy/run/await/signal/list/close tests (W1)
 - [ ] 15-03-PLAN.md — Seed-side `replace_same_advertise` in `/v1/cluster/join` (dead same-address member force-removed, live twin refused) + `cluster join --replace-same-advertise` (W1)
 - [ ] 15-02-PLAN.md — `[node] disk = "ephemeral"` + `[cluster.auto_join]`: boot rule, automatic join on an empty dir, sole-node bucket restore, config fixtures (W2)
 - [ ] 15-04-PLAN.md — Embedded kill -9 + reopen crash test with an acked-run oracle (W2)
