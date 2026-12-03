@@ -111,7 +111,8 @@ ostro cluster remove <id> [--force]
   `[cluster] join_orphan_timeout` (25 h, at least `[workers] join_token_ttl`) is tombstoned.
 - **Wiped node remedy.** A voter whose meta directory was wiped over existing partition data
   fail-stops with: "Remove it with `ostro cluster remove <id> --force`, wipe its data dir, and
-  add it back with `ostro cluster join` (it gets a new node id)."
+  add it back with `ostro cluster join` (it gets a new node id)." For disks that are disposable by design, see
+  [ephemeral-disk.md](ephemeral-disk.md), where the node does this by itself.
 
 ## 3. Reassignment and rebalance
 

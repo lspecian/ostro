@@ -3,7 +3,8 @@
 A single Ostro node can stream everything it needs for a restore to an object store: the
 partition logs as uploader-sealed chunks, partition snapshots, the metadata snapshot and the
 blob store. Restore (`ostro restore`, plan 08-18) rebuilds a node from that prefix at any
-retained manifest generation.
+retained manifest generation. A sole node on a disposable disk restores itself on boot, see
+[ephemeral-disk.md](ephemeral-disk.md).
 
 Implementation: `crates/ostro-backup` (`chunk`, `manifest`, `fence`, `uploader`, and the
 08-18 `restore` / `archive` modules behind `ostro restore` / `ostro backup`) and the

@@ -54,6 +54,8 @@ link resolves.
 | [flow-control.md](flow-control.md) | Queue concurrency, weights, priorities, keys, throttles, rate limits, pause |
 | [bottomless.md](bottomless.md) | Continuous backups to object storage and the single-node restore runbook |
 | [cluster-restore.md](cluster-restore.md) | Restoring a whole cluster to a consistent cut |
+| [embedded.md](embedded.md) | Running a node inside your Rust process: API, loopback listener, same data dir as the server, semver surface |
+| [ephemeral-disk.md](ephemeral-disk.md) | Nodes on disposable disks: auto-join, sole-node restore, Kubernetes notes, failure modes |
 | [cluster-operations.md](cluster-operations.md) | Forming, growing, draining and rebalancing a cluster |
 | [replication.md](replication.md) | Replicated partitions |
 | [upgrade-runbook.md](upgrade-runbook.md), [compat.md](compat.md) | Rolling upgrades, feature levels, `migrate-runs`, module GC |
