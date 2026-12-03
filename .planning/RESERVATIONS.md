@@ -23,6 +23,7 @@
      **Phase 12 end gate 2026-11-24 (12-18):** the P12 block re-verified against the final tree (output in 12-18-SUMMARY): MetaCommand is exactly 0–6 (`InitCluster`, `Put`, `Delete`, `SetPartitionLeader`, `ElectLeader`, `AlterIsr`, `ResignLeader`), the only registered ext tag in 80–95 is 80 (`EXT_ELECTION_INFO`), the `Cmd` oneof tags are 1–13, 20, 21, 27, 45 (no 41–42), and `MetaRecord`/`MetaKind` end at index 16 (no 26). Rows MetaCommand 4–6 and ext tag 80 flipped to `exists (P12)`; MetaCommand 7, ext tags 81–95, Cmd 41–42 and MetaRecord 26 are `reserved P12, unused`. Phase 12 allocated no other ordinal; §11 names unchanged.
      **Phase 13 gate 2026-11-24 (13-01):** the code was re-verified against this file before any Phase 13 code (`13-01-rescheck.py`, output in 13-01-SUMMARY): MetaCommand is exactly 0–6, nothing at Cmd 43–44, RejectReason ends at 15 `RunPaused`, no ext tag 96–111 (RESERVATIONS CHECK: PASS). Phase 13 allocations (D-P13-22): MetaCommand 7 `ReservedP12_7` placeholder + 8 `AlterReplicas`, Cmd 43 `RepinRun`, RejectReason 23 `ModuleMismatch` / 24 `RunBusy` (placeholders 16–22), ext tags 96–102, and the §11 Phase 13 names (D-P13-23).
      **Phase 13 end 2026-11-26 (13-20):** re-checked against the code at the gate commit: MetaCommand 7 `ReservedP12_7` + 8 `AlterReplicas` (9–11 unused), Cmd 43 `RepinRun` (44 unused), RejectReason 16–22 placeholders + 23 `ModuleMismatch` / 24 `RunBusy`, ext tags 96–102 (`ext::EXT_*`; 103–111 unused) all exist and are flipped to `exists (P13)`; §11 Phase 13 names flipped, plus the rows added after 13-01 (`already_on_target`, `NodeOps.StartRestart`, `NodeOps.DeliverInbound`, `ostro-deadline-ms`, the non-mutant P13 failpoints incl. `gc::start_hold`, `module_active` / `not_supported_in_profile`, `OSTRO_P13_MUTANT` and the 13-19 tier-C env vars). No name changed during execution; the optional `ELECTION_REASON_HANDOFF` constant was not added (handoffs use `ELECTION_REASON_RESIGN`), so nothing is reserved for it.
+     **Phase 14 end 2026-12-02 (14-27):** re-checked against the code at the gate commit: meta ext tags 112–117 exist (`ext::EXT_API_TOKEN_META`, `EXT_MODULE_SIGNATURES`, `EXT_MODULE_UPLOADERS`, `EXT_SECURITY_POLICY`, `EXT_TENANT_SECURITY`, `EXT_SECRET_TIMES`) and are flipped to `exists (P14)`; 118–143 stay spare, 144–145 are P11's. MetaRecord ends at index 16 (no META_FORMAT bump, per the 14-01 check); the other ordinal spaces are unchanged from the Phase 13 end note above (Phase 14 plans recorded no allocation there). The §11 Phase 14 name rows (incl. the D-P14-51 revision rows) read `exists (P14)`; no name changed during execution. The P13 failpoints row gained `member::remove_hold` (5722555).
    - `unallocated`: free for a later phase to claim per rule 2.
 
 Sources:
@@ -323,13 +324,13 @@ Every meta record ends with `ext: Vec<u8>` in one codec: `varint(tag u32) ‖ va
 | 101 | `ModuleRecord` WitRequirement `{line, min_level}` | exists (P13; declared 13-01): `ext::EXT_WIT_REQUIREMENT`, postcard `WitRequirement{line: String, min_level: u32}` |
 | 102 | `ModuleRecord` / `WorkflowVersion` Retired `{retired_at_ms}` | exists (P13; declared 13-01): `ext::EXT_RETIRED`, postcard `Retired{retired_at_ms: u64}` |
 | 103–111 | spare | reserved P13, unused |
-| 112 | `ApiToken` ApiTokenMeta `{name, description, created_by, rotated_from}` | planned P14 (14-01): `ext::EXT_API_TOKEN_META`, postcard `ApiTokenMeta{name: String, description: String, created_by: String, rotated_from: Option<String>}` (D-P14-28) |
-| 113 | `ModuleRecord` ModuleSignatures `{sigs}` (signature evidence; key fingerprints) | planned P14 (14-01): `ext::EXT_MODULE_SIGNATURES`, postcard `ModuleSignatures{sigs: Vec<ModuleSig{alg: u8 (1 minisign-Ed, 2 minisign-ED, 3 cosign-p256), key_fingerprint: [u8; 32] (sha256(alg ‖ public_key)), key_id: Vec<u8>, sig: Vec<u8>, added_at_ms: u64, added_by: String}>}` (D-P14-28, D-P14-10 B1) |
-| 114 | `ModuleRecord` ModuleUploaders `{tenants}` | planned P14 (14-01): `ext::EXT_MODULE_UPLOADERS`, postcard `ModuleUploaders{tenants: Vec<String>}` (D-P14-9) |
-| 115 | `ClusterInfo` SecurityPolicy `{require_signed_modules, trusted_keys, auth_mode}` | planned P14 (14-01): `ext::EXT_SECURITY_POLICY`, postcard `SecurityPolicy{require_signed_modules: bool, trusted_keys: Vec<TrustedKey{alg: u8, key_id: Vec<u8>, public_key: Vec<u8>, comment: String}>, auth_mode: u8}` (D-P14-10) |
-| 116 | `Tenant` TenantSecurity `{require_signed_modules, trusted_keys}` (can only tighten) | planned P14 (14-01): `ext::EXT_TENANT_SECURITY`, postcard `TenantSecurity{require_signed_modules: Option<bool>, trusted_keys: Vec<TrustedKey>}` (D-P14-10) |
-| 117 | `SealedSecret` SecretTimes `{created_at_ms, rotated_at_ms}` | planned P14 (14-01): `ext::EXT_SECRET_TIMES`, postcard `SecretTimes{created_at_ms: u64, rotated_at_ms: Option<u64>}` (D-P14-28) |
-| 118–143 | spare | reserved P14, spare |
+| 112 | `ApiToken` ApiTokenMeta `{name, description, created_by, rotated_from}` | exists (P14; declared 14-01): `ext::EXT_API_TOKEN_META`, postcard `ApiTokenMeta{name: String, description: String, created_by: String, rotated_from: Option<String>}` (D-P14-28) |
+| 113 | `ModuleRecord` ModuleSignatures `{sigs}` (signature evidence; key fingerprints) | exists (P14; declared 14-01): `ext::EXT_MODULE_SIGNATURES`, postcard `ModuleSignatures{sigs: Vec<ModuleSig{alg: u8 (1 minisign-Ed, 2 minisign-ED, 3 cosign-p256), key_fingerprint: [u8; 32] (sha256(alg ‖ public_key)), key_id: Vec<u8>, sig: Vec<u8>, added_at_ms: u64, added_by: String}>}` (D-P14-28, D-P14-10 B1) |
+| 114 | `ModuleRecord` ModuleUploaders `{tenants}` | exists (P14; declared 14-01): `ext::EXT_MODULE_UPLOADERS`, postcard `ModuleUploaders{tenants: Vec<String>}` (D-P14-9) |
+| 115 | `ClusterInfo` SecurityPolicy `{require_signed_modules, trusted_keys, auth_mode}` | exists (P14; declared 14-01): `ext::EXT_SECURITY_POLICY`, postcard `SecurityPolicy{require_signed_modules: bool, trusted_keys: Vec<TrustedKey{alg: u8, key_id: Vec<u8>, public_key: Vec<u8>, comment: String}>, auth_mode: u8}` (D-P14-10) |
+| 116 | `Tenant` TenantSecurity `{require_signed_modules, trusted_keys}` (can only tighten) | exists (P14; declared 14-01): `ext::EXT_TENANT_SECURITY`, postcard `TenantSecurity{require_signed_modules: Option<bool>, trusted_keys: Vec<TrustedKey>}` (D-P14-10) |
+| 117 | `SealedSecret` SecretTimes `{created_at_ms, rotated_at_ms}` | exists (P14; declared 14-01): `ext::EXT_SECRET_TIMES`, postcard `SecretTimes{created_at_ms: u64, rotated_at_ms: Option<u64>}` (D-P14-28) |
+| 118–143 | spare | reserved P14, spare (recorded spare at the 14-27 gate; nothing allocated) |
 | 144 | `WorkflowPolicy` / `QueuePolicy` OnFailure | exists (P11, 11-12) |
 | 145 | DlqPolicy `{enabled, hook_catchup_ms}` | exists (P11, 11-12) |
 | 146–159 | spare | reserved P11 |
@@ -389,44 +390,44 @@ Every meta record ends with `ext: Vec<u8>` in one codec: `varint(tag u32) ‖ va
 | CancelRun reason strings | `parent_closed`, `parent_cancel_op`, `chain_done` (documented strings, not a registry space) | exists (P9, 09-08) |
 | Env vars | `OSTRO_POLYGLOT_CACHE`, `OSTRO_CONF_LANGS`, `OSTRO_CRASH_CHAIN_ITERS` | exists (P9, 09-02/09-11/09-18) |
 | Name grammar (D23) | Qualified storage form `<tenant>/<name>`; resource names exclude `/`, `:` and a leading `__` (`__` is reserved for `__ostro/`, `__cron/`) | P5 (D23) / P14 |
-| Tenant ids | `_` is the default-tenant spelling: reserved, never creatable | P14 (grammar enforced from P5, 05-13) |
-| Config sections | `[auth]`, `[tenants]`, `[audit]`, `[security]` (incl. `[security.modules]`) | P14 |
-| Data dir | `<data>/audit/` (node open, backup/restore and GC ignore unknown data-dir entries: F8) | P14 |
-| REST | `/v1/tenants`, `/v1/auth/tokens`, `/v1/audit`, `POST /hooks/{tenant}/{name}`. Avoid `/v1/tokens/{id}`: `/v1/tokens/complete` is P5's await-token path | P14 |
-| gRPC services | `ostro.api.v1.Tenants`, `ostro.api.v1.ApiTokens`, `ostro.api.v1.Audit` (`ostro.api.v1.Tokens` is P5's await-token service) | P14 |
-| Failpoint prefixes | `auth::`, `audit::` | P14 |
-| Crates / dirs | `fuzz/` (separate workspace, crate `ostro-fuzz`), `ostro-jepsen`, `deploy/helm/ostro`, `deploy/image` | P14 |
-| Id prefixes | `otk_` (API tokens; `wkr_` = Phase 7 worker tokens) | P14 / P7 |
-| Metric prefixes | `ostro_auth_`, `ostro_audit_`, `ostro_tenant_` | P14 |
-| Crate | `ostro-fuzz-targets` (`publish = false`; fuzz target logic + stable corpus replay in the main workspace, D-P14-17) | P14 (14-01) |
-| gRPC service | `ostro.api.v1.Security` (next to the reserved `Tenants`, `ApiTokens`, `Audit`) | P14 (D-P14-29) |
-| REST paths | `GET\|POST /v1/tenants`, `GET\|PATCH\|DELETE /v1/tenants/{id}`, `POST /v1/tenants/{id}/{suspend,resume}`, `GET\|POST /v1/auth/tokens`, `DELETE /v1/auth/tokens/{id}`, `POST /v1/auth/tokens/{id}/rotate`, `GET /v1/auth/whoami`, `GET /v1/audit`, `GET\|PUT /v1/security/modules/policy`, `POST /v1/security/modules/keys`, `DELETE /v1/security/modules/keys/{key_id}`, `POST /v1/modules/{sha}/signatures`, `POST /hooks/{tenant}/{name}`, `POST /ui/login`, `POST /ui/logout` | P14 (D-P14-29) |
-| REST test endpoints (failpoints builds only; 404 in a default build) | `POST /v1/admin/test/clock`, `POST /v1/admin/test/failpoints` | P14 (D-P14-29, D-P14-34) |
-| Header | `Ostro-Module-Signature` (repeatable; base64 of a `.minisig` or cosign signature, ≤ 8 KiB each, ≤ 4) | P14 (D-P14-10) |
-| Cookie | `ostro_session` (UI session: base64url(`{token_id, exp_ms}`) ‖ HMAC-SHA256) | P14 (D-P14-31) |
-| Sealed secret | `__ostro/ui-session-key` (plaintext-v0 until 14-19's reseal; `__ostro/token-key`, `__ostro/cluster-ca` resealed too, D-P14-30) | P14 (D-P14-29/31) |
-| CLI verbs | `ostro tenant {create,ls,get,set,suspend,resume,rm}`, `ostro auth {token {create,ls,revoke,rotate},whoami,bootstrap}`, `ostro audit {ls,verify}`, `ostro security {policy {get,set},trust {add,rm}}`, `ostro deploy --signature <file>` | P14 (D-P14-29) |
-| Env vars | `OSTRO_TOKEN` (CLI bearer), `OSTRO_BOOTSTRAP_TOKEN`, `OSTRO_REQUIRE_SIGNATURE`, `OSTRO_DOWNLOAD_BASE`, `OSTRO_INSTALL_DIR`, `OSTRO_FUZZ_SECS`, `OSTRO_JEPSEN_SECS`, `OSTRO_JEPSEN_SEED`, `OSTRO_JEPSEN_SEEDS`, `OSTRO_JEPSEN_OUT`, `OSTRO_JEPSEN_TOKEN`, `OSTRO_BENCH_ENFORCE`, `OSTRO_SOAK_SECS`, `OSTRO_SOAK_LOAD`, `OSTRO_EXPORT_AUTH_MATRIX`, `OSTRO_AUDIT_CRASH_ITERS`, `OSTRO_MINISIGN_PUBKEY` | P14 (D-P14-29) |
-| Data-dir file | `<data>/admin.token` (generated bootstrap bearer, 0600; next to `<data>/audit/`) | P14 (D-P14-5) |
-| Failpoints | `auth::lookup`, `audit::before_fsync`, `audit::writer_stall`, `audit::mutant::skip_chain` | P14 (D-P14-29) |
-| API error `details.reason` values | `unauthenticated`, `missing_scope`, `tenant_suspended`, `tenant_event_rate`, `tenant_not_empty`, `signature_required`, `signature_invalid`, `audit_unavailable`, `forbidden_tenant`, `audit_commit_failed` | P14 (D-P14-29) |
-| Metric prefix | `ostro_security_` (covers `ostro_security_policy_drift`) | P14 (D-P14-29) |
-| Config keys | `[tenants] metrics_tenant_labels`, `metrics_label_limit`; `[audit] head_export_interval` (plus the D-P14-5/11/12/31 keys inside the reserved `[auth]`/`[audit]` sections) | P14 (D-P14-29/39) |
-| Files / dirs | `install.sh`, `deploy/helm/ostro`, `deploy/helm/schemas`, `deploy/image`, `.github/workflows/{release,fuzz}.yml`, `docs/security/` | P14 (D-P14-29) |
-| Crate | `ostro-kafka` (`publish = false`; Kafka-protocol consumer client, 14-31/14-34) | P14 (D-P14-51) |
-| Cargo feature | `kafka` (crates `ostro-server` and `ostro`; default-on in `ostro`, D-P14-42) | P14 (D-P14-51) |
-| Config | `[[triggers.kafka]]` (key `kafka` inside the Phase 8 `[triggers]` section) with sub-tables `tls`, `sasl` | P14 (D-P14-51) |
-| Name grammar | idempotency-key prefix `__kafka/` (joins `__ostro/`, `__cron/`, `__hook/` under the D23 `__` reservation) | P14 (D-P14-51) |
-| Run tag | `ostro.kafka` (`ostro.kafka=<trigger name>`) | P14 (D-P14-51) |
-| Sealing-key rotation | env `OSTRO_SEALING_KEY_OLD`; config `[secrets] old_sealing_key_files`; REST `GET /v1/security/sealing`, `POST /v1/security/sealing/reseal`; gRPC `Security/GetSealingStatus`, `Security/Reseal`; CLI `ostro secret {reseal,sealing}`; audit action `security.sealing.reseal` (the pass itself audits `system.reseal`); `details.reason` `sealing_key_invalid` | P14 (p14-key-rotation) |
-| Metric prefix | `ostro_kafka_` | P14 (D-P14-51) |
-| Failpoint prefixes | `kafka::`, `cluster_restore::` | P14 (D-P14-51) |
-| Failpoints (mutants, `repl::mutant::*` convention) | `repl::mutant::readd_stale_progress` (14-33), `repl::mutant::restore_skip_fixpoint` (14-30) | P14 (D-P14-51) |
-| Object key | `meta/head` (cluster bucket metadata-snapshot pointer, D-P14-45) | P14 (D-P14-51) |
-| Env vars | `OSTRO_TEST_KAFKA_BOOTSTRAP`, `OSTRO_TEST_KAFKA_TLS_*`, `OSTRO_TEST_KAFKA_SASL_*`, `OSTRO_TEST_SERVICES_DIR`, `OSTRO_KAFKA_CRASH_ITERS`, `OSTRO_KAFKA_CAPTURE_FIXTURES` | P14 (D-P14-51) |
-| Script | `scripts/test-services.sh` | P14 (D-P14-51) |
-| Docs | `docs/kafka-triggers.md`, `docs/cluster-restore.md` | P14 (D-P14-51) |
-| Error / report names | `NoConsistentCut` (cluster restore), `unsupported_version` (Kafka client) | P14 (D-P14-51) |
+| Tenant ids | `_` is the default-tenant spelling: reserved, never creatable | exists (P14 (grammar enforced from P5, 05-13)) |
+| Config sections | `[auth]`, `[tenants]`, `[audit]`, `[security]` (incl. `[security.modules]`) | exists (P14) |
+| Data dir | `<data>/audit/` (node open, backup/restore and GC ignore unknown data-dir entries: F8) | exists (P14) |
+| REST | `/v1/tenants`, `/v1/auth/tokens`, `/v1/audit`, `POST /hooks/{tenant}/{name}`. Avoid `/v1/tokens/{id}`: `/v1/tokens/complete` is P5's await-token path | exists (P14) |
+| gRPC services | `ostro.api.v1.Tenants`, `ostro.api.v1.ApiTokens`, `ostro.api.v1.Audit` (`ostro.api.v1.Tokens` is P5's await-token service) | exists (P14) |
+| Failpoint prefixes | `auth::`, `audit::` | exists (P14) |
+| Crates / dirs | `fuzz/` (separate workspace, crate `ostro-fuzz`), `ostro-jepsen`, `deploy/helm/ostro`, `deploy/image` | exists (P14) |
+| Id prefixes | `otk_` (API tokens; `wkr_` = Phase 7 worker tokens) | exists (P14 / P7) |
+| Metric prefixes | `ostro_auth_`, `ostro_audit_`, `ostro_tenant_` | exists (P14) |
+| Crate | `ostro-fuzz-targets` (`publish = false`; fuzz target logic + stable corpus replay in the main workspace, D-P14-17) | exists (P14 (14-01)) |
+| gRPC service | `ostro.api.v1.Security` (next to the reserved `Tenants`, `ApiTokens`, `Audit`) | exists (P14 (D-P14-29)) |
+| REST paths | `GET\|POST /v1/tenants`, `GET\|PATCH\|DELETE /v1/tenants/{id}`, `POST /v1/tenants/{id}/{suspend,resume}`, `GET\|POST /v1/auth/tokens`, `DELETE /v1/auth/tokens/{id}`, `POST /v1/auth/tokens/{id}/rotate`, `GET /v1/auth/whoami`, `GET /v1/audit`, `GET\|PUT /v1/security/modules/policy`, `POST /v1/security/modules/keys`, `DELETE /v1/security/modules/keys/{key_id}`, `POST /v1/modules/{sha}/signatures`, `POST /hooks/{tenant}/{name}`, `POST /ui/login`, `POST /ui/logout` | exists (P14 (D-P14-29)) |
+| REST test endpoints (failpoints builds only; 404 in a default build) | `POST /v1/admin/test/clock`, `POST /v1/admin/test/failpoints` | exists (P14 (D-P14-29, D-P14-34)) |
+| Header | `Ostro-Module-Signature` (repeatable; base64 of a `.minisig` or cosign signature, ≤ 8 KiB each, ≤ 4) | exists (P14 (D-P14-10)) |
+| Cookie | `ostro_session` (UI session: base64url(`{token_id, exp_ms}`) ‖ HMAC-SHA256) | exists (P14 (D-P14-31)) |
+| Sealed secret | `__ostro/ui-session-key` (plaintext-v0 until 14-19's reseal; `__ostro/token-key`, `__ostro/cluster-ca` resealed too, D-P14-30) | exists (P14 (D-P14-29/31)) |
+| CLI verbs | `ostro tenant {create,ls,get,set,suspend,resume,rm}`, `ostro auth {token {create,ls,revoke,rotate},whoami,bootstrap}`, `ostro audit {ls,verify}`, `ostro security {policy {get,set},trust {add,rm}}`, `ostro deploy --signature <file>` | exists (P14 (D-P14-29)) |
+| Env vars | `OSTRO_TOKEN` (CLI bearer), `OSTRO_BOOTSTRAP_TOKEN`, `OSTRO_REQUIRE_SIGNATURE`, `OSTRO_DOWNLOAD_BASE`, `OSTRO_INSTALL_DIR`, `OSTRO_FUZZ_SECS`, `OSTRO_JEPSEN_SECS`, `OSTRO_JEPSEN_SEED`, `OSTRO_JEPSEN_SEEDS`, `OSTRO_JEPSEN_OUT`, `OSTRO_JEPSEN_TOKEN`, `OSTRO_BENCH_ENFORCE`, `OSTRO_SOAK_SECS`, `OSTRO_SOAK_LOAD`, `OSTRO_EXPORT_AUTH_MATRIX`, `OSTRO_AUDIT_CRASH_ITERS`, `OSTRO_MINISIGN_PUBKEY` | exists (P14 (D-P14-29)) |
+| Data-dir file | `<data>/admin.token` (generated bootstrap bearer, 0600; next to `<data>/audit/`) | exists (P14 (D-P14-5)) |
+| Failpoints | `auth::lookup`, `audit::before_fsync`, `audit::writer_stall`, `audit::mutant::skip_chain` | exists (P14 (D-P14-29)) |
+| API error `details.reason` values | `unauthenticated`, `missing_scope`, `tenant_suspended`, `tenant_event_rate`, `tenant_not_empty`, `signature_required`, `signature_invalid`, `audit_unavailable`, `forbidden_tenant`, `audit_commit_failed` | exists (P14 (D-P14-29)) |
+| Metric prefix | `ostro_security_` (covers `ostro_security_policy_drift`) | exists (P14 (D-P14-29)) |
+| Config keys | `[tenants] metrics_tenant_labels`, `metrics_label_limit`; `[audit] head_export_interval` (plus the D-P14-5/11/12/31 keys inside the reserved `[auth]`/`[audit]` sections) | exists (P14 (D-P14-29/39)) |
+| Files / dirs | `install.sh`, `deploy/helm/ostro`, `deploy/helm/schemas`, `deploy/image`, `.github/workflows/{release,fuzz}.yml`, `docs/security/` | exists (P14 (D-P14-29)) |
+| Crate | `ostro-kafka` (`publish = false`; Kafka-protocol consumer client, 14-31/14-34) | exists (P14 (D-P14-51)) |
+| Cargo feature | `kafka` (crates `ostro-server` and `ostro`; default-on in `ostro`, D-P14-42) | exists (P14 (D-P14-51)) |
+| Config | `[[triggers.kafka]]` (key `kafka` inside the Phase 8 `[triggers]` section) with sub-tables `tls`, `sasl` | exists (P14 (D-P14-51)) |
+| Name grammar | idempotency-key prefix `__kafka/` (joins `__ostro/`, `__cron/`, `__hook/` under the D23 `__` reservation) | exists (P14 (D-P14-51)) |
+| Run tag | `ostro.kafka` (`ostro.kafka=<trigger name>`) | exists (P14 (D-P14-51)) |
+| Sealing-key rotation | env `OSTRO_SEALING_KEY_OLD`; config `[secrets] old_sealing_key_files`; REST `GET /v1/security/sealing`, `POST /v1/security/sealing/reseal`; gRPC `Security/GetSealingStatus`, `Security/Reseal`; CLI `ostro secret {reseal,sealing}`; audit action `security.sealing.reseal` (the pass itself audits `system.reseal`); `details.reason` `sealing_key_invalid` | exists (P14 (p14-key-rotation)) |
+| Metric prefix | `ostro_kafka_` | exists (P14 (D-P14-51)) |
+| Failpoint prefixes | `kafka::`, `cluster_restore::` | exists (P14 (D-P14-51)) |
+| Failpoints (mutants, `repl::mutant::*` convention) | `repl::mutant::readd_stale_progress` (14-33), `repl::mutant::restore_skip_fixpoint` (14-30) | exists (P14 (D-P14-51)) |
+| Object key | `meta/head` (cluster bucket metadata-snapshot pointer, D-P14-45) | exists (P14 (D-P14-51)) |
+| Env vars | `OSTRO_TEST_KAFKA_BOOTSTRAP`, `OSTRO_TEST_KAFKA_TLS_*`, `OSTRO_TEST_KAFKA_SASL_*`, `OSTRO_TEST_SERVICES_DIR`, `OSTRO_KAFKA_CRASH_ITERS`, `OSTRO_KAFKA_CAPTURE_FIXTURES` | exists (P14 (D-P14-51)) |
+| Script | `scripts/test-services.sh` | exists (P14 (D-P14-51)) |
+| Docs | `docs/kafka-triggers.md`, `docs/cluster-restore.md` | exists (P14 (D-P14-51)) |
+| Error / report names | `NoConsistentCut` (cluster restore), `unsupported_version` (Kafka client) | exists (P14 (D-P14-51)) |
 | Crate | `ostro-repl-conformance` (replication conformance; P9 owns `ostro-conformance`) | P12 |
 | gRPC package | `ostro.cluster.v1` (services `Replication`, `MetaPeer`) | P12 |
 | Config | `[replication]`; inside P7's `[cluster]`: `[[cluster.peers]]`, `replication_listen` | P12 |
@@ -484,7 +485,7 @@ Every meta record ends with `ext: Vec<u8>` in one codec: `varint(tag u32) ‖ va
 | CLI verbs | `ostro cluster {init,join,remove,drain,status,token,reassign,rebalance,upgrade}`, `ostro migrate-runs`, `ostro modules {rm,gc}` | exists (P13; 13-01 row; 13-02 / 13-16) |
 | Config keys | `[cluster]` `advertise`, `auto_finalize`, `join_timeout`, `join_orphan_timeout`, `promote_lag`, `handoff_grace`, `handoff_catchup_timeout`, `shutdown_handoff_timeout`, `leader_rebalance_interval`, `max_concurrent_moves`, `meta_max_message_bytes`; `[api]` `unkeyed_start_placement`, `strict_reads`, `lease_margin`; `[modules]` `gc_interval`, `gc_grace`, `gc_protect_resumable`; `[workers]` `version_policy` | exists (P13; 13-01 row; 13-02) |
 | Failpoint prefixes | `member::`, `reassign::`, `route::`, `upgrade::`, `gc::`, `handoff::`, `migrate::` | exists (P13; 13-01 row) |
-| Failpoints | `member::join_before_marker`, `member::join_after_marker`, `member::join_after_node_toml` (13-09), `member::init_after_ca` (13-16), `handoff::before_elect`, `handoff::after_elect` (13-11), `route::stale_view` (13-12), `gc::between_scans`, `gc::before_delete` (13-15), `gc::start_hold` (13-18; failpoints build, the start path: holds a start between its retired check and its submit for the start-during-GC race scenario) | exists (P13; recorded by 13-20) |
+| Failpoints | `member::join_before_marker`, `member::join_after_marker`, `member::join_after_node_toml` (13-09), `member::init_after_ca` (13-16), `handoff::before_elect`, `handoff::after_elect` (13-11), `route::stale_view` (13-12), `gc::between_scans`, `gc::before_delete` (13-15), `gc::start_hold` (13-18; failpoints build, the start path: holds a start between its retired check and its submit for the start-during-GC race scenario), `member::remove_hold` (5722555, P13 campaign fix; failpoints build: holds a remove between its tombstone check and its commit) | exists (P13; recorded by 13-20) |
 | Failpoints | `upgrade::mutant::emit_ungated`, `upgrade::mutant::reject_and_continue`, `member::mutant::skip_quorum_check`, `member::mutant::no_leave_joint`, `reassign::mutant::raise_min_insync_early`, `route::mutant::serve_without_lease`, `gc::mutant::single_scan`, `migrate::mutant::skip_seq_check` (names: `ostro_types::compat::MUTANTS`, D-P13-25) | exists (P13): names 13-01, sites placed by the owning plans (13-04, 13-09, 13-10, 13-13, 13-15, 13-17), all eight biting in CI (13-18 matrix, 13-20 step) |
 | Metric prefixes | `ostro_cluster_`, `ostro_route_`, `ostro_module_gc_`, `ostro_migrate_` | exists (P13; 13-01 row; series listed in docs/cluster-operations.md §9) |
 | Secret | `__ostro/cluster-ca` (cluster CA cert + key as a `SealedSecret`, plaintext-v0 until Phase 14, D-P13-10) | exists (P13; 13-01 row; 13-09 / 13-16) |

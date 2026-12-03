@@ -67,6 +67,7 @@ the dedicated CI machine is proven; the human acceptance paths that remain open 
   share for a 3:1 weight, against an ideal 0.75. Whether to investigate before 1.0 is open.
 - Cron fires due during a tenant suspension are dropped, not caught up
   ([docs/tenancy-and-auth.md](docs/tenancy-and-auth.md)).
+- No prebuilt macOS binary in 1.0: build from source with `cargo install` for development.
 - Restore-with-auth is not covered by the process harness.
 - The harness does not test lease safety under real clock drift; only the node's injected
   clock is skewed.

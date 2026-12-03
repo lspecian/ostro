@@ -13,8 +13,6 @@ Each release `v<V>` publishes:
 |---|---|
 | `ostro-<V>-x86_64-unknown-linux-musl.tar.gz` | Linux x86_64, static musl binary (runs on any distribution) |
 | `ostro-<V>-aarch64-unknown-linux-musl.tar.gz` | Linux arm64, static musl binary |
-| `ostro-<V>-x86_64-apple-darwin.tar.gz`, `ostro-<V>-aarch64-apple-darwin.tar.gz` | macOS binaries, signed with a Developer ID and notarized |
-| `ostro-<V>-macos-universal.pkg` | macOS installer (universal binary into `/usr/local/bin`), signed, notarized and stapled |
 | `SHA256SUMS` | sha256 of every asset |
 | `SHA256SUMS.minisig` | minisign signature of `SHA256SUMS` with the release key |
 | `minisign.pub` | the release public key (also below) |
@@ -51,7 +49,7 @@ what protects it. A change of the release key is announced in the release notes.
 ```sh
 V=1.0.0
 minisign -Vm SHA256SUMS -P 'RW<release public key>'      # or: -p minisign.pub
-grep " ostro-$V-x86_64-unknown-linux-musl.tar.gz\$" SHA256SUMS | sha256sum -c   # macOS: shasum -a 256 -c
+grep " ostro-$V-x86_64-unknown-linux-musl.tar.gz\$" SHA256SUMS | sha256sum -c
 tar -xzf "ostro-$V-x86_64-unknown-linux-musl.tar.gz" ostro
 ./ostro --version
 ```
@@ -66,7 +64,7 @@ curl -fsSL https://github.com/lspecian/ostro/releases/latest/download/install.sh
 
 (The release notes give the exact URL; the release workflow stamps the download location and
 the public key into the published script.) The script picks the asset for your OS and
-architecture (Linux and macOS, x86_64 and arm64), downloads it with `SHA256SUMS`, and installs
+architecture (Linux, x86_64 and arm64), downloads it with `SHA256SUMS`, and installs
 `ostro` into `~/.local/bin`:
 
 - the tarball's sha256 is **always** checked against `SHA256SUMS`; a mismatch installs nothing;
@@ -96,14 +94,11 @@ curl -fsSL https://github.com/lspecian/ostro/releases/latest/download/install.sh
 
 ## 4. macOS
 
-Two options, both with signed and notarized binaries:
+There is no prebuilt macOS binary in 1.0. On macOS, build from source for development:
 
-- **The installer package.** Download `ostro-<V>-macos-universal.pkg` and open it, or run
-  `sudo installer -pkg ostro-<V>-macos-universal.pkg -target /`. It installs a universal
-  (arm64 + x86_64) `ostro` into `/usr/local/bin`. The package is stapled, so Gatekeeper accepts
-  it offline.
-- **The install script** (§3). It installs the signed per-architecture binary. Files downloaded
-  with `curl` carry no quarantine attribute, so no Gatekeeper prompt appears.
+```sh
+cargo install --path crates/ostro --locked
+```
 
 Building workflows on macOS uses darwin toolchains of the same pins; see
 [getting-started.md](getting-started.md#toolchain-notes) for the `--docker` fallback.

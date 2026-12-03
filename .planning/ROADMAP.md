@@ -47,13 +47,6 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 13: Cluster Membership, Routing & Upgrades** - Multi-voter metadata, `ostro cluster init/join/remove`, request forwarding, rolling upgrades with N/N-1 WIT linkers, module GC and `migrate-runs`
 - [ ] **Phase 14: Multi-Tenancy, Security & 1.0 Release** - Scoped/tenant tokens and quotas, signed modules, audit log, fuzzing + external review, Jepsen/soak/benchmarks, release artefacts, Helm, docs
 
-## Post-1.0 Backlog
-
-Not scheduled; planned as a new milestone after 1.0 ships.
-
-- [ ] **Diskless / object-storage-native operation** (V2-14, requested 2026-12-03) — Today commits are fsynced to local WALs on `min_insync` replicas and the bucket (bottomless, whole-cluster restore) is backup only. Post-1.0: (1) ephemeral-disk mode where local disk is a cache and the bucket is authoritative; (2) research an object-storage WAL (S3 Express One Zone class, conditional-write fencing) with a latency/cost model against the 1.0 commit targets; (3) Iceberg export of finished run history for analytics. Iceberg is not a commit log and is not proposed as primary storage.
-- [ ] **Embedded library mode — no external database** (V2-15, requested 2026-12-03) — Ostro as a library: an app links it and points it at a data directory; the durable log, state and metadata are Ostro's own (no Postgres or other customer-hosted database, unlike DBOS). (1) Stable embedded Rust API, single node; (2) same storage format as the server so an embedded app can grow into an RF=3 cluster; (3) in-process Python/TypeScript bindings with native steps over the embedded node. Combines with diskless (V2-14) for machine-loss survival with only a bucket.
-
 ## Phase Details
 
 ### Phase 1: Foundation, Vendoring & Spikes
@@ -536,7 +529,7 @@ Plans:
 - [x] 14-34-PLAN.md — Kafka read path: metadata, coordinator, ListOffsets, Fetch with pure-Rust codecs, standalone OffsetFetch/OffsetCommit; broker suite + local fixtures; musl size (gate → 70 MB if needed) (wave 4; TRIG-04)
 - [x] 14-32-PLAN.md — Kafka topic-consumer trigger: [[triggers.kafka]], owner-leader consumers, idempotent StartRun (__kafka/ keys), commit-after-durable, backpressure via ingress quotas, leadership-move and kill -9 tests, docs (wave 5; TRIG-04)
 - [x] 14-33-PLAN.md — Controlled-shutdown ISR self-shrink (Phase 13 bug 4, in 1.0): leaving-node AlterIsr + stop_following seam + no re-add from stale progress; P13 mutant, tier-C stall < 1 s (wave 3; CLUS-06)
-- [ ] 14-27-PLAN.md — PHASE GATE: Phase 14 checks required in CI (incl. test services, Kafka, cluster-restore and self-shrink legs), final measurements with asserted exit codes, 1.0.0-rc.1 + local tag (push = user checkpoint), release checklist, RESERVATIONS flip, REQUIREMENTS (incl. TRIG-04, BACK-05), VALIDATION (wave 8; all)
+- [x] 14-27-PLAN.md — PHASE GATE: Phase 14 checks required in CI (incl. test services, Kafka, cluster-restore and self-shrink legs), final measurements with asserted exit codes, 1.0.0-rc.1 + local tag (push = user checkpoint), release checklist, RESERVATIONS flip, REQUIREMENTS (incl. TRIG-04, BACK-05), VALIDATION (wave 8; all) (done 2026-12-03: gate run, rc.1 tagged locally; quiet-machine measurements and rc tag push pending)
 
 ## Progress
 

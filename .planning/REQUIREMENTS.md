@@ -82,7 +82,7 @@ Sources: `docs/02-prd.md` (FR/NFR IDs in brackets) amended by `.planning/researc
 - [x] **DISP-03**: Operator can configure per-queue concurrency, priority and rate limits [FR-3.8]
 - [x] **DISP-04**: Operator can configure keyed concurrency (e.g. per customer) with fair scheduling across keys
 - [x] **DISP-05**: Throttle (queue the excess) and rate limit (reject the excess) are distinct policies
-- [ ] **DISP-06**: Per-tenant concurrency, fuel/s, memory and event-rate quotas with weighted fair dispatch
+- [x] **DISP-06**: Per-tenant concurrency, fuel/s, memory and event-rate quotas with weighted fair dispatch *(evidence: 14-06 fair_tenant + tenant_quotas, 14-20 ingress quotas and cron gate, 14-32 Kafka quota pause (kafka_trigger::tenant_quota_and_suspension_pause_never_skip, fixed at the gate, fix(14-27) 9ebf060); fairness steady state measured 0.64 vs ideal 0.75 for 3:1 weights on 3 nodes (D-P14-15 approximate; user decision pending); 14-27)*
 - [x] **DISP-07**: Soft leases with re-dispatch after `lease_ttl`; zombie executors are fenced by `(epoch, attempt)` and self-fence after losing their lease
 
 ### Control-Plane API
@@ -101,7 +101,7 @@ Sources: `docs/02-prd.md` (FR/NFR IDs in brackets) amended by `.planning/researc
 - [ ] **TRIG-01**: Operator can map `POST /hooks/{name}` to a workflow with signature verification (Stripe, GitHub, Slack, generic HMAC) and idempotency key extraction [FR-3.6]
 - [ ] **TRIG-02**: Operator can create cron schedules with timezone; each `(schedule, fire_time)` starts exactly once [FR-3.7]
 - [ ] **TRIG-03**: Cron schedules support overlap policy, catch-up after downtime, pause and trigger-now
-- [ ] **TRIG-04**: Kafka-protocol topic-consumer trigger: at-least-once consumption starts runs idempotently (keyed by topic/partition/offset or message key); consumer-group offsets are committed only after the run start is durable; pure-Rust client (no librdkafka/openssl); Chronik supported over the Kafka protocol [FR-3.10; added 2026-11-26, user decision P8-D11 changed]
+- [x] **TRIG-04**: Kafka-protocol topic-consumer trigger: at-least-once consumption starts runs idempotently (keyed by topic/partition/offset or message key); consumer-group offsets are committed only after the run start is durable; pure-Rust client (no librdkafka/openssl); Chronik supported over the Kafka protocol [FR-3.10; added 2026-11-26, user decision P8-D11 changed] *(evidence: 14-31 broker_auth, 14-34 broker suite, 14-32 kafka_trigger + kafka_failover + kafka_crash (5 iterations in ci-local; 20-iteration run pending on a quiet machine); Chronik validation optional, user (release checklist item 8); 14-27)*
 
 ### Effects, Connectors & Secrets
 
@@ -131,7 +131,7 @@ Sources: `docs/02-prd.md` (FR/NFR IDs in brackets) amended by `.planning/researc
 - [ ] **BACK-02**: `ostro restore --from <bucket>` rebuilds a node with RPO ≤ segment seal interval; restored state hash matches
 - [ ] **BACK-03**: `ostro backup` / `ostro restore` to/from a local file [FR-2.8]
 - [ ] **BACK-04**: One snapshot format serves restore and (later) follower installation; journal trim rule coordinates with snapshots
-- [ ] **BACK-05**: `ostro restore` rebuilds a whole multi-node cluster (metadata + all partitions) from bottomless backups to a cross-partition consistent cut, then grows back with `ostro cluster join` [added 2026-11-26, user decision D-P12-3 changed]
+- [x] **BACK-05**: `ostro restore` rebuilds a whole multi-node cluster (metadata + all partitions) from bottomless backups to a cross-partition consistent cut, then grows back with `ostro cluster join` [added 2026-11-26, user decision D-P12-3 changed] *(evidence: 14-29 cluster_cut/meta_head, 14-30 cluster_restore + process_cluster_restore (file:// and SeaweedFS, 2 passed in ci-local); 14-27)*
 
 ### Run Operations & Retention
 
@@ -179,9 +179,9 @@ Sources: `docs/02-prd.md` (FR/NFR IDs in brackets) amended by `.planning/researc
 ### Security & Multi-tenancy
 
 - [ ] **SEC-01**: TLS on the client listener (self-signed in dev, provided certs or ACME in production); mTLS on cluster and worker connections with a cluster CA
-- [ ] **SEC-02**: Scoped API tokens (`admin`, `deploy`, `operate`, `trigger`, `read`) and per-tenant tokens; tenants see only their own resources [FR-3.9]
-- [ ] **SEC-03**: Optional enforcement of signed modules (minisign/cosign)
-- [ ] **SEC-04**: Audit log of deploy, activate, secret access, cancel/terminate, token changes
+- [x] **SEC-02**: Scoped API tokens (`admin`, `deploy`, `operate`, `trigger`, `read`) and per-tenant tokens; tenants see only their own resources [FR-3.9] *(evidence: 14-02/14-03/14-15/14-16/14-17: p14_authn, p14_guard, auth_scopes, tenant scoping and tenants/tokens admin tests; 14-26 cross-feature scenarios; 14-21 UI auth; gate 14-27; 14-27)*
+- [x] **SEC-03**: Optional enforcement of signed modules (minisign/cosign) *(evidence: 14-05 p14_signing (minisign + cosign vectors), 14-19 signed-module policy and upload gate, 14-26; 14-27)*
+- [x] **SEC-04**: Audit log of deploy, activate, secret access, cancel/terminate, token changes *(evidence: 14-04 audit_journal/audit_crash (chain, tamper, fail closed), 14-18 capture, 14-26; gate 14-27; 14-27)*
 - [ ] **SEC-05**: Fuzzing (wasm-smith components, malformed WIT values) runs continuously; external security review has no open critical/high findings before 1.0
 
 ### Cluster
@@ -197,8 +197,8 @@ Sources: `docs/02-prd.md` (FR/NFR IDs in brackets) amended by `.planning/researc
 ### Distribution
 
 - [ ] **DIST-01**: Release artefacts: static linux x86_64/aarch64 binaries, signed and notarized macOS binaries, `FROM scratch` container image, install script [FR-0.1]
-- [ ] **DIST-02**: Helm chart (StatefulSet servers, Deployment workers), KEDA ScaledObject examples, NetworkPolicies
-- [ ] **DIST-03**: Docs: getting started per language, determinism guide, connectors, operations/sizing, migrations from cron/queue tables, Temporal and Restate
+- [x] **DIST-02**: Helm chart (StatefulSet servers, Deployment workers), KEDA ScaledObject examples, NetworkPolicies *(evidence: 14-13 helm-check (lint + kubeconform, 0 invalid) in ci-local and ci.yml; live install is human_needed (never installed on a cluster); 14-27)*
+- [x] **DIST-03**: Docs: getting started per language, determinism guide, connectors, operations/sizing, migrations from cron/queue tables, Temporal and Restate *(evidence: 14-14 migration guides, 14-25 docs set + docs-check (full tree PASS at the gate, in ci-local and ci.yml); 14-27)*
 
 ### Quality & Verification
 
@@ -225,8 +225,6 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 - **V2-11**: Kubernetes operator
 - **V2-12**: Native worker protocol (non-Wasm SDKs) for native dependencies
 - **V2-13**: Partition splitting / re-sharding
-- **V2-14**: Diskless / object-storage-native operation (user request 2026-12-03): (a) ephemeral-disk mode — local NVMe is only a cache, the object-store bucket is the source of truth, a replaced node restores from the bucket + peers, never from its old disk; (b) research an object-storage WAL (e.g. S3 Express One Zone, conditional-write fencing) as an alternative commit path, with latency/cost model against the 1.0 targets (p99 commit < 20 ms RF=3, >= 10k steps/s); (c) export of terminal run history (runs, steps, timings, failures) to Apache Iceberg tables from the bottomless segments for analytics
-- **V2-15**: Embedded library mode, no external database (user request 2026-12-03; the reason Ostro exists vs DBOS-style Postgres-backed libraries): (a) stable embedded Rust API (e.g. `ostro::embedded::Node::open(dir)`) running engine + partition log + meta in the app process on a local data dir, single node; (b) same on-disk format as the server so an embedded deployment can move to a cluster (RF=3) without rewriting workflows or migrating data; (c) in-process bindings for Python and TypeScript SDKs (native steps over the embedded node, DBOS-style ergonomics, Ostro's own log instead of Postgres); pairs with V2-14 (embedded node + bucket survives machine loss). Never requires a customer-hosted database
 
 ## Out of Scope
 
@@ -302,7 +300,7 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 | DISP-03 | Phase 7 | Complete |
 | DISP-04 | Phase 7 | Complete |
 | DISP-05 | Phase 7 | Complete |
-| DISP-06 | Phase 14 | Pending |
+| DISP-06 | Phase 14 | Complete (14-27: 14-06 fair_tenant + tenant_quotas, 14-20 ingress quotas and cron gate, 14-32 Kafka quota pause (kafka_trigger::tenant_quota_and_suspension_pause_never_skip, fixed at the gate, fix(14-27) 9ebf060)) |
 | DISP-07 | Phase 4 | Complete |
 | API-01 | Phase 4 | Complete |
 | API-02 | Phase 4 | Complete |
@@ -315,7 +313,7 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 | TRIG-01 | Phase 8 | Complete |
 | TRIG-02 | Phase 8 | Complete |
 | TRIG-03 | Phase 8 | Complete |
-| TRIG-04 | Phase 14 | Pending (14-31, 14-34, 14-32) |
+| TRIG-04 | Phase 14 | Complete (14-27: 14-31 broker_auth, 14-34 broker suite, 14-32 kafka_trigger + kafka_failover + kafka_crash (5 iterations in ci-local) |
 | FX-01 | Phase 6 | Complete |
 | FX-02 | Phase 6 | Complete |
 | FX-03 | Phase 6 | Complete |
@@ -336,7 +334,7 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 | BACK-02 | Phase 8 | Complete |
 | BACK-03 | Phase 8 | Complete |
 | BACK-04 | Phase 8 | Complete |
-| BACK-05 | Phase 14 | Pending (14-29, 14-30) |
+| BACK-05 | Phase 14 | Complete (14-27: 14-29 cluster_cut/meta_head, 14-30 cluster_restore + process_cluster_restore (file:// and SeaweedFS, 2 passed in ci-local)) |
 | OPS-01 | Phase 7 | Complete |
 | OPS-02 | Phase 11 | Complete (11-18 ops_e2e SC1: fix-and-rerun from s3 through the spawned binary, one completion per step, prefix identical; UI rerun preview + submit in ui_e2e; kill test rerun::before_rearm; rerun_api / rerun_rearm / apply_rerun; corpus rerun-fixed-from-step + rerun-rearmed-timer) |
 | OPS-03 | Phase 11 | Complete (11-18 ops_e2e SC2: ostro bulk retry + bulk rerun over a tag at rate 20, snapshot bound = exactly one op per matched run, ops spread after the burst; kill test bulk::after_op resumes without duplicate cancels; bulk_ops 13; UI bulk create/cancel in ui_e2e) |
@@ -366,10 +364,10 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 | OBS-02 | Phase 8 | Complete |
 | OBS-03 | Phase 8 | Complete |
 | SEC-01 | Phase 7 | Partial (self-signed/files/ACME-Pebble verified locally; Let's Encrypt staging human_needed) |
-| SEC-02 | Phase 14 | Pending |
-| SEC-03 | Phase 14 | Pending |
-| SEC-04 | Phase 14 | Pending |
-| SEC-05 | Phase 14 | Pending |
+| SEC-02 | Phase 14 | Complete (14-27: 14-02/14-03/14-15/14-16/14-17: p14_authn, p14_guard, auth_scopes, tenant scoping and tenants/tokens admin tests) |
+| SEC-03 | Phase 14 | Complete (14-27: 14-05 p14_signing (minisign + cosign vectors), 14-19 signed-module policy and upload gate, 14-26) |
+| SEC-04 | Phase 14 | Complete (14-27: 14-04 audit_journal/audit_crash (chain, tamper, fail closed), 14-18 capture, 14-26) |
+| SEC-05 | Phase 14 | Pending: external review deferred to 1.x (user decision 2026-12-03); fuzzing + threat model + packet done (15 fuzz targets, corpus replay + 30 s smoke in CI, scheduled fuzz run on remote CI pending: docs/release-checklist.md item 1; 60 s x 15 run pending: item 3) |
 | CLUS-01 | Phase 12 | Complete (12-06 6b69f20/cf9e801 + 12-07 4ef0c25/32b3d72: red-run tables before integration, RF>1 red / RF=1 green; 12-16 3519eb6/543a8ed: 11/11 tier-B mutant pairs bite on their target oracle; 12-17 f5c281b: tier-C count_nondurable_leo bites 5/5; 12-18 5782db7/141954f: mutant matrix mandatory in ci-local (OSTRO_REPL_REQUIRE_ALL=1 in the failpoint suites + "replication mutant matrix" step), gate run 11 bites / 0 pending (target/p12-gate/mutant-matrix.log); ci.yml half handed to the coordinator in 12-18-SUMMARY) |
 | CLUS-02 | Phase 12 | Complete (12-16 red run 29/29 green, 0 pending: hw_is_min_over_isr, isr_slow_follower_shrinks, fetch_with_stale_epoch_fenced (12-18 aaa5eab harness fix), leader_dies_with_unreplicated_writes, isolated_leader_rejoin_truncates, two_quick_leader_changes_truncate, remote_chain_equals_committed_prefix, remote_chain_never_above_hw; 12-15 fdb8bb8 cluster_repair; 12-17 f5c281b process_leader_dies_with_unreplicated_writes, 12-18 gate 10/10 (target/p12-gate/12-18-process_divergence.log); 12-18 campaign: see 12-18-SUMMARY) |
 | CLUS-03 | Phase 12 | Complete (12-05 46928ae elect_leader apply tables; 12-10 65db628 controller tests; 12-16 failover_elects_isr_member, whole_isr_dead_goes_offline, writes_stop_below_min_insync green with the election::isr_only audit of every proposed ElectLeader; unclean_election and ignore_min_insync mutants bite (12-18 gate log)) |
@@ -377,14 +375,14 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 | CLUS-05 | Phase 13 | Complete (13-05 driver membership tests (TransferLeader, ReadIndex, FatalApply); 13-06 reconcile_model; 13-09 membership scenarios + p13_boot_modes crash tests (a required failpoint suite since 13-20); 13-10 reassign scenarios; 13-16 promotion + p13_promote; tier C process_promotion PASS at 478e54d, 9055589 and 7942813 (init, 2 joins, RF 3 in 2.9 s, kill -9 node 1, 361 runs, 0 lost; target/k8s-ci-logs/20261126-065142-par-9055589a-lint.log); campaign membership oracles pass (13-19 500 faults, 13-20 gate run in 13-20-SUMMARY); skip_quorum_check, no_leave_joint, raise_min_insync_early bite (8/8 matrix)) |
 | CLUS-06 | Phase 13 | Complete (13-04 gate/finalizer/fences + fail-stop (db09626); 13-14 worker compat (worker_compat 6/6, version_policy, GoAway) + version_gate scenarios; 13-11 controlled shutdown; tier C at 7942813 (after the p13-children fix d33fce7, child runs ON): process_rolling_upgrade OSTRO_UPGRADE_ITERS=3 PASS, 7907 acknowledged runs, 0 lost, 0 duplicate journal entries, upgrade oracles pass with 84-105 uncompacted meta entries; process_downgrade fences PASS; first activation after restart p50 464 ms vs baseline 455 ms (target/k8s-ci-logs/20261126-091656-par-7942813b-lint.log); emit_ungated / reject_and_continue bite (8/8 matrix). Real N-1 run (OSTRO_PREV_BIN) human_needed until the first release tag) |
 | CLUS-07 | Phase 13 | Complete (13-15 module retire + two-scan GC (p13_module_gc incl. the single_scan mutant, a required failpoint suite since 13-20) + module_gc scenarios; 13-17 RepinRun apply + migrate_runs + migrate scenarios (diverging_runs_never_repinned, concurrent_growth_seq_mismatch) + module_gone; p13-follow 86b4a6d already_on_target; tier C migrate v1 -> v3 after finalization in each rolling-upgrade iteration (target/k8s-ci-logs/20261126-065142-par-9055589a-lint.log); gc::mutant::single_scan and migrate::mutant::skip_seq_check bite (8/8 matrix)) |
-| DIST-01 | Phase 14 | Pending |
-| DIST-02 | Phase 14 | Pending |
-| DIST-03 | Phase 14 | Pending |
+| DIST-01 | Phase 14 | Pending (docs/release-checklist.md items 2 and 6, before 1.0.0 final: image and chart push, publishing; macOS binaries dropped from 1.0, user decision 2026-12-03); local: release dry run + install tests, image build + verify, musl size limit at the gate |
+| DIST-02 | Phase 14 | Complete (14-27: 14-13 helm-check (lint + kubeconform, 0 invalid) in ci-local and ci.yml) |
+| DIST-03 | Phase 14 | Complete (14-27: 14-14 migration guides, 14-25 docs set + docs-check (full tree PASS at the gate, in ci-local and ci.yml)) |
 | QA-01 | Phase 5 | Complete (05-20 gate: 10,000 kills, 0 violations; optional real-ENOSPC tmpfs leg human_needed) |
 | QA-02 | Phase 5 | Partial (30-entry corpus green on x86_64 gnu + musl locally; aarch64/macOS CI legs human_needed until first push) |
 | QA-03 | Phase 7 | Complete |
-| QA-04 | Phase 14 | Pending |
-| QA-05 | Phase 14 | Pending |
+| QA-04 | Phase 14 | Pending (docs/release-checklist.md item 5, before 1.0.0 final; LAN run on the user's three machines); local: bytes-on-disk verification in bench_single/bench_rf3 (14-23) |
+| QA-05 | Phase 14 | Pending (docs/release-checklist.md items 3 and 4, before 1.0.0 final: Jepsen gate 2 x 30 min, 7-day soak); local: Jepsen smoke (180 s, PASS at the gate) |
 
 **Coverage:**
 - v1 requirements: 138 total
@@ -393,4 +391,4 @@ Deferred to 1.x / later. Tracked, not in the current roadmap.
 
 ---
 *Requirements defined: 2026-11-18*
-*Last updated: 2026-11-26: TRIG-04 and BACK-05 added to Phase 14 (user decisions of 2026-11-26)*
+*Last updated: 2026-12-03: Phase 14 gate (14-27) ticks per D-P14-35; SEC-05, QA-04, QA-05, DIST-01 pending human acceptance*

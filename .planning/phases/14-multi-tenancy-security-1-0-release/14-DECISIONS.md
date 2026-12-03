@@ -329,3 +329,18 @@ base=$(cat "$(git rev-parse --git-dir)/p14-base"); hits=$(git diff -U0 "$base" -
 | m5 | 14-32: `kafka_failover` is not `#[ignore]`. |
 | m6 | U6 count → 35; D-P14-42 owners + 14-34. |
 | m7 | 14-01 verify greps the two workspace pins separately. |
+
+## Execution-time amendments and fallbacks (folded in by 14-27, 2026-12-03)
+
+| # | Amendment | Plan that caused it |
+|---|---|---|
+| A1 | The musl size limit was raised to 70 MB (D-P14-42/53/54); the measured binary is 62,585,520 B at the gate. NFR-2.1 in docs/02-prd.md now reads "< 70 MB (`scripts/binary-size-limit`)". | 14-34 |
+| A2 | Kafka in GitHub CI starts the pinned Apache Kafka 4.1 through `scripts/test-services.sh` (PLAINTEXT, SASL and SSL listeners), not the stock `apache/kafka` image (PLAINTEXT only, `broker_auth` would SKIP); ci-local and ci.yml use the same broker. | 14-31, 14-34 |
+| A3 | No C-codec, Python OCI-writer or Redpanda fallback was needed (14-12, 14-34, 14-01b). Remote fuel for workers uses the charge-the-limit fallback (14-06). | 14-06, 14-12, 14-34 |
+| A4 | The strict CLOCK_GATE (scope incl. `crates/ostro-bridge/src`) is per line: 25 pre-existing sites got inline `clock-exempt:` comments at the gate (comment-only; two loops use a closure/let so rustfmt keeps the comment on the line). It is now a ci-local and ci.yml lint step. | 14-27 |
+| A5 | Kafka trigger: a quota refusal (429 with `retry_after_ms`) retries at that delay and resets the backoff; other errors keep the doubling 1 s..30 s schedule. Found because the tenant test first ran against a real broker at the gate (fix 9ebf060). | 14-26b, 14-32 |
+| A6 | Release candidate version bump touched the workspace `version`, `ostro-client` (own version field), Cargo.lock, and the OpenAPI snapshot `info.version`; SDK package versions (PyPI, npm) are Phase 9's and unchanged. `Cargo.lock` also moved pin-project-lite 0.2.17 -> 0.2.19 (yanked). | 14-27 |
+| A7 | `<owner>` in the install, image and chart URLs is `lspecian` (docs/install.md, README, install.sh default base); the release job still stamps the base. | 14-25 |
+| A8 | Final measurements (Jepsen gate, 60 s fuzz, enforced benchmarks, >= 2 h soak, 20-iteration Kafka crash loop, security packet, podman image run) are recorded as pending: the P12/P13 crash campaigns occupy dell-4 (D-P14-40). Orchestrator runs them. | 14-27 |
+| A9 | The `rc tag` push decision (D-P14-53 Task 4) is the user's; the tag exists locally only. | 14-27 |
+
