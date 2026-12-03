@@ -47,6 +47,12 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 13: Cluster Membership, Routing & Upgrades** - Multi-voter metadata, `ostro cluster init/join/remove`, request forwarding, rolling upgrades with N/N-1 WIT linkers, module GC and `migrate-runs`
 - [ ] **Phase 14: Multi-Tenancy, Security & 1.0 Release** - Scoped/tenant tokens and quotas, signed modules, audit log, fuzzing + external review, Jepsen/soak/benchmarks, release artefacts, Helm, docs
 
+## Post-1.0 Backlog
+
+Not scheduled; planned as a new milestone after 1.0 ships.
+
+- [ ] **Diskless / object-storage-native operation** (V2-14, requested 2026-12-03) — Today commits are fsynced to local WALs on `min_insync` replicas and the bucket (bottomless, whole-cluster restore) is backup only. Post-1.0: (1) ephemeral-disk mode where local disk is a cache and the bucket is authoritative; (2) research an object-storage WAL (S3 Express One Zone class, conditional-write fencing) with a latency/cost model against the 1.0 commit targets; (3) Iceberg export of finished run history for analytics. Iceberg is not a commit log and is not proposed as primary storage.
+
 ## Phase Details
 
 ### Phase 1: Foundation, Vendoring & Spikes
