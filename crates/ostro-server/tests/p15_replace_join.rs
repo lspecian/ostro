@@ -141,3 +141,62 @@ async fn dead_twin_is_replaced_and_live_twin_refused() {
     assert_ne!(state_of(&seed, 1), Some(MEMBER_REMOVED));
     seed.shutdown().await.unwrap();
 }
+
+/// 15-08 (a): the in-process end-to-end of ephemeral-disk auto-join: an empty data dir with
+/// `[node] disk = ephemeral` + `[cluster.auto_join]` joins by itself (new id), and after the
+/// whole data dir is deleted the same config rejoins under yet another id; the dead
+/// predecessor becomes a tombstone and exactly one live member holds the address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn ephemeral_node_auto_joins_and_rejoins_after_a_wipe() {
+    use std::time::Duration;
+
+    use ostro_server::config::{AutoJoinSection, DiskMode, SecretString};
+
+    let root = tmp();
+    let seed = start(seed_cfg(root.path())).await.expect("seed");
+    let t = token(&seed, Some(3600)).await;
+    let j = joiner(root.path(), 2);
+    let mut cfg = joined_cfg(&j, 1);
+    cfg.node.disk = DiskMode::Ephemeral;
+    cfg.cluster.advertise = vec![j.cluster.to_string()];
+    cfg.cluster.auto_join = Some(AutoJoinSection {
+        seed: api(&seed),
+        ca_hash: t.ca_hash.clone(),
+        token: Some(SecretString::new(t.token.clone())),
+        ..AutoJoinSection::default()
+    });
+    let boot = |cfg: ostro_server::config::ServerConfig| async move {
+        tokio::time::timeout(Duration::from_secs(120), ostro_server::Server::start(cfg))
+            .await
+            .expect("ephemeral start timed out")
+            .expect("ephemeral node starts")
+    };
+
+    // Empty dir: auto-join, new id 2, no operator step.
+    let first = boot(cfg.clone()).await;
+    status_until(&seed, Duration::from_secs(60), |st| {
+        member(st, 2).is_some_and(|m| m["state"] == "active")
+    })
+    .await;
+    assert_eq!(member_ids(&seed), vec![1, 2]);
+
+    // Lose the disk: stop, delete everything, boot the same config again.
+    first.shutdown().await.expect("shutdown");
+    std::fs::remove_dir_all(&j.data_dir).expect("wipe");
+    let second = boot(cfg.clone()).await;
+    let st = status_until(&seed, Duration::from_secs(60), |st| {
+        member(st, 3).is_some_and(|m| m["state"] == "active")
+    })
+    .await;
+    assert_eq!(state_of(&seed, 2), Some(MEMBER_REMOVED), "{st}");
+    let at_addr = j.cluster.to_string();
+    let live_at_addr = st["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["cluster_addr"] == at_addr.as_str() && m["state"] != "removed")
+        .count();
+    assert_eq!(live_at_addr, 1, "{st}");
+    second.shutdown().await.expect("shutdown");
+    seed.shutdown().await.expect("seed shutdown");
+}

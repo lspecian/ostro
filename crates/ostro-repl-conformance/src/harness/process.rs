@@ -997,6 +997,109 @@ impl ProcCluster {
     }
 }
 
+impl ProcCluster {
+    /// Phase 15 (15-08): turn the stopped joined node `i` into an ephemeral-disk node that
+    /// rejoins by itself: `[node] disk = ephemeral` plus `[cluster.auto_join]` pointing at the
+    /// API of node `seed` with a fresh long-lived join token (written 0600 to
+    /// `<root>/join-token-<i>`). The node's next spawn is `ostro server -c <config>`.
+    ///
+    /// # Errors
+    /// The node is running, or the token could not be minted or written.
+    pub async fn make_ephemeral_disk(&mut self, i: u64, seed: u64) -> Result<(), HarnessError> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if self
+            .nodes
+            .get_mut(&i)
+            .and_then(|n| n.child.as_mut())
+            .is_some()
+        {
+            return Err(start_err(format!(
+                "make_ephemeral_disk: node {i} is running"
+            )));
+        }
+        let api = self.client(seed);
+        let v = super::inproc::p13_post(
+            &api,
+            "/v1/cluster/tokens",
+            &serde_json::json!({ "ttl_secs": 86_400 }),
+        )
+        .await?;
+        let token: ostro_api::phase13::NodeTokenResponse =
+            serde_json::from_value(v.clone()).map_err(|e| start_err(format!("token {v}: {e}")))?;
+        let token_path = self.root().join(format!("join-token-{i}"));
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&token_path)
+            .map_err(|e| start_err(format!("open {}: {e}", token_path.display())))?;
+        f.write_all(token.token.as_bytes())
+            .map_err(|e| start_err(format!("write {}: {e}", token_path.display())))?;
+        let node = self.nodes.get_mut(&i).expect("node");
+        node.cfg.node.disk = ostro_server::config::DiskMode::Ephemeral;
+        // The address the cluster dials: `listen` with its port (as `add_node` advertises
+        // with `--advertise-cluster`), and the string a replace-join matches the dead
+        // predecessor by.
+        node.cfg.cluster.advertise = vec![node.cfg.cluster.listen.to_string()];
+        node.cfg.cluster.auto_join = Some(ostro_server::config::AutoJoinSection {
+            seed: api.base_url,
+            ca_hash: token.ca_hash,
+            token_file: Some(token_path),
+            ..Default::default()
+        });
+        node.next_args = None;
+        std::fs::write(&node.config_path, node.cfg.to_toml_string())
+            .map_err(|e| start_err(format!("write {}: {e}", node.config_path.display())))?;
+        Ok(())
+    }
+
+    /// Phase 15 (15-08): SIGKILL node `i` (if running), delete its whole data directory,
+    /// restart it (an ephemeral-disk node auto-joins, see [`Self::make_ephemeral_disk`]) and
+    /// wait for readiness. Returns the NEW node id (read from the join marker the auto-join
+    /// leaves in the data dir); the node is re-keyed from `i` to the new id.
+    ///
+    /// # Errors
+    /// Kill, delete, start or marker parse failure.
+    pub async fn wipe_data_dir_and_restart(&mut self, i: u64) -> Result<u64, HarnessError> {
+        if self.pid(i).is_some() {
+            self.kill9(i).await?;
+        }
+        let dir = self.node(i).cfg.node.data_dir.clone();
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| start_err(format!("wipe {}: {e}", dir.display())))?;
+        self.restart(i).await?;
+        let marker = std::fs::read_to_string(dir.join("cluster-seeds.toml"))
+            .map_err(|e| start_err(format!("read join marker: {e}")))?;
+        let id = marker
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("node_id")?
+                    .trim()
+                    .strip_prefix('=')?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .ok_or_else(|| start_err(format!("no node_id in the join marker: {marker}")))?;
+        if id != i {
+            if self.nodes.contains_key(&id) {
+                return Err(start_err(format!(
+                    "auto-join allocated id {id}, already in use here"
+                )));
+            }
+            let mut node = self.nodes.remove(&i).expect("node");
+            node.cfg.node.node_id = id;
+            std::fs::write(&node.config_path, node.cfg.to_toml_string())
+                .map_err(|e| start_err(format!("write {}: {e}", node.config_path.display())))?;
+            self.nodes.insert(id, node);
+        }
+        Ok(id)
+    }
+}
+
 impl Drop for ProcCluster {
     fn drop(&mut self) {
         self.kill_all();
