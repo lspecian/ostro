@@ -1275,6 +1275,20 @@ mod enabled {
         }
     }
 
+    /// How long a refused start waits. A refusal that says when to come back (a quota 429
+    /// with `retry_after_ms`) is retried then, not on the doubling schedule: parallel retries on
+    /// a doubling schedule all land together and a quota burst smaller than the backlog lets
+    /// only `burst` of them through per step (30 records under 5/s burst 2 took minutes).
+    fn retry_wait(e: &ApiError, class: ErrClass, backoff: Duration) -> Duration {
+        if class == ErrClass::Invalid {
+            return BACKOFF_MAX;
+        }
+        match e.retry_after_ms() {
+            Some(ms) => Duration::from_millis(ms).clamp(Duration::from_millis(50), BACKOFF_MAX),
+            None => backoff,
+        }
+    }
+
     async fn start_one(
         sh: &Shared,
         t: &KafkaTrigger,
@@ -1324,15 +1338,15 @@ mod enabled {
                                 "kafka partition paused: the start was refused; retrying");
                         }
                     }
-                    let wait = if class == ErrClass::Invalid {
-                        BACKOFF_MAX
-                    } else {
-                        backoff
-                    };
+                    let wait = retry_wait(&e, class, backoff);
                     if !sleep_or_cancel(wait, cancel).await {
                         return Outcome::Abandoned;
                     }
-                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                    backoff = if e.retry_after_ms().is_some() {
+                        BACKOFF_MIN
+                    } else {
+                        (backoff * 2).min(BACKOFF_MAX)
+                    };
                 }
             }
         }
@@ -1367,6 +1381,22 @@ mod enabled {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn quota_refusals_retry_when_told_not_on_the_doubling_schedule() {
+            let q = ApiError::rate_limited("event rate", 200);
+            assert_eq!(
+                retry_wait(&q, ErrClass::Retry, Duration::from_secs(16)),
+                Duration::from_millis(200)
+            );
+            let far = ApiError::rate_limited("event rate", 3_600_000);
+            assert_eq!(retry_wait(&far, ErrClass::Retry, BACKOFF_MIN), BACKOFF_MAX);
+            let down = ApiError::unavailable("no leader");
+            assert_eq!(
+                retry_wait(&down, ErrClass::Retry, Duration::from_secs(4)),
+                Duration::from_secs(4)
+            );
+        }
 
         fn raw(toml: &str) -> Vec<RawTable> {
             config::Config::builder()
