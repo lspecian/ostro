@@ -1,13 +1,13 @@
 # Ostro release pipeline (Phase 14, 14-11; DIST-01, D-P14-23/24).
 # Tag v* = real release (draft GitHub release); workflow_dispatch defaults to a dry run that
-# builds, signs and notarizes but publishes nothing (image, chart and release jobs skipped).
+# builds and signs but publishes nothing (image, chart and release jobs skipped).
 # Third-party actions are pinned to full commit SHAs (ci.yml pins; artifact actions resolved
 # with git ls-remote on 2026-11-27). Versions are derived in shell from env, never by
 # interpolating expressions into scripts.
 #
 # Secrets (user_setup in 14-11-PLAN; each referenced only in its own job):
-#   macos:     Developer ID Application/Installer .p12 (base64) + password, App Store Connect
-#              API key (id, issuer, .p8 base64) for notarytool
+# macOS is not part of 1.0 (user decision 2026-12-03): no prebuilt macOS binary or .pkg; build
+# from source with `cargo install` for development.
 #   checksums: OSTRO_RELEASE_MINISIGN_KEY = base64 of a password-less minisign secret key
 #              (`rsign generate -W`; rsign reads passwords only from a terminal)
 # Repository variable: OSTRO_RELEASE_MINISIGN_PUBKEY = the public key line (stamped into
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Build, sign and notarize only; publish nothing"
+        description: "Build and sign only; publish nothing"
         type: boolean
         default: true
 
@@ -101,130 +101,9 @@ jobs:
           path: dist/ostro-*.tar.gz
           if-no-files-found: error
 
-  macos:
-    name: macos (signed, notarized)
-    needs: version
-    runs-on: macos-14
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain (rust-toolchain.toml) + darwin targets
-        run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          rustup show
-      - name: Build ostro (aarch64 + x86_64)
-        run: |
-          set -euo pipefail
-          for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked -p ostro --target "$t"
-          done
-          mkdir -p out
-          cp target/aarch64-apple-darwin/release/ostro out/ostro-aarch64
-          cp target/x86_64-apple-darwin/release/ostro out/ostro-x86_64
-          lipo -create -output out/ostro-universal out/ostro-aarch64 out/ostro-x86_64
-          test "$(out/ostro-aarch64 --version)" = "ostro $VERSION"
-      - name: Import the Developer ID certificates into a temporary keychain
-        env:
-          APP_P12: ${{ secrets.APPLE_DEVELOPER_ID_APP_P12_BASE64 }}
-          INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
-        run: |
-          set -euo pipefail
-          KEYCHAIN="$RUNNER_TEMP/ostro-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          printf '%s' "$APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12"
-          printf '%s' "$INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
-          security import "$RUNNER_TEMP/app.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -f pkcs12 \
-            -T /usr/bin/codesign -T /usr/bin/productsign
-          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -f pkcs12 \
-            -T /usr/bin/codesign -T /usr/bin/productsign
-          rm -f "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
-          # put the temporary keychain first in the search list (keep the existing ones)
-          existing=()
-          while IFS= read -r k; do existing+=("$(echo "$k" | tr -d ' "')"); done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$KEYCHAIN" "${existing[@]}"
-          APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ { print $2; exit }')"
-          INSTALLER_ID="$(security find-identity -v "$KEYCHAIN" | awk '/Developer ID Installer/ { print $2; exit }')"
-          test -n "$APP_ID" && test -n "$INSTALLER_ID"
-          {
-            echo "KEYCHAIN=$KEYCHAIN"
-            echo "APP_ID=$APP_ID"
-            echo "INSTALLER_ID=$INSTALLER_ID"
-          } >> "$GITHUB_ENV"
-      - name: codesign (hardened runtime, secure timestamp)
-        run: |
-          set -euo pipefail
-          for b in out/ostro-aarch64 out/ostro-x86_64 out/ostro-universal; do
-            codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" \
-              --identifier dev.ostro.cli --sign "$APP_ID" "$b"
-            codesign --verify --strict --verbose=2 "$b"
-          done
-      - name: Build and sign the .pkg (installs /usr/local/bin/ostro)
-        run: |
-          set -euo pipefail
-          mkdir -p pkgroot
-          cp out/ostro-universal pkgroot/ostro
-          pkgbuild --root pkgroot --install-location /usr/local/bin --identifier dev.ostro.cli \
-            --version "$VERSION" out/ostro-unsigned.pkg
-          productsign --sign "$INSTALLER_ID" --keychain "$KEYCHAIN" --timestamp \
-            out/ostro-unsigned.pkg "out/ostro-$VERSION-macos-universal.pkg"
-          pkgutil --check-signature "out/ostro-$VERSION-macos-universal.pkg"
-      - name: Notarize (notarytool --wait), staple and assess
-        env:
-          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
-        run: |
-          set -euo pipefail
-          key="$RUNNER_TEMP/notary.p8"
-          printf '%s' "$NOTARY_KEY_P8" | base64 --decode > "$key"
-          pkg="out/ostro-$VERSION-macos-universal.pkg"
-          xcrun notarytool submit "$pkg" --key "$key" --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER_ID" --wait
-          # bare binaries cannot be stapled; notarizing them puts their ticket online
-          ditto -c -k --keepParent out/ostro-aarch64 out/bare-aarch64.zip
-          ditto -c -k --keepParent out/ostro-x86_64 out/bare-x86_64.zip
-          for z in out/bare-aarch64.zip out/bare-x86_64.zip; do
-            xcrun notarytool submit "$z" --key "$key" --key-id "$NOTARY_KEY_ID" \
-              --issuer "$NOTARY_ISSUER_ID" --wait
-          done
-          rm -f "$key"
-          xcrun stapler staple "$pkg"
-          xcrun stapler validate "$pkg"
-          spctl -a -vv -t install "$pkg"
-          codesign --verify --strict --verbose=2 out/ostro-aarch64
-          codesign --verify --strict --verbose=2 out/ostro-x86_64
-      - name: Package the signed bare binaries for curl installs
-        run: |
-          set -euo pipefail
-          for a in aarch64 x86_64; do
-            stage="$RUNNER_TEMP/stage-$a"
-            mkdir -p "$stage"
-            cp "out/ostro-$a" "$stage/ostro"
-            cp LICENSE NOTICE README.md "$stage/"
-            tar -C "$stage" -czf "out/ostro-$VERSION-$a-apple-darwin.tar.gz" ostro LICENSE NOTICE README.md
-          done
-      - name: Remove the temporary keychain
-        if: always()
-        run: |
-          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos
-          path: |
-            out/ostro-*-apple-darwin.tar.gz
-            out/ostro-*-macos-universal.pkg
-          if-no-files-found: error
-
   checksums:
     name: checksums (SHA256SUMS + minisign)
-    needs: [version, linux, macos]
+    needs: [version, linux]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}

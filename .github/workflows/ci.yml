@@ -63,8 +63,8 @@ jobs:
           bash scripts/check-vendored.sh
       - name: cargo-deny negative fixtures
         run: bash scripts/check-deny-fixtures.sh
-      - name: No chronik / tokio-uring / prometheus in the tree
-        # shared with ci-local.sh (P8-D17): anchored match, self-tested
+      - name: No chronik / tokio-uring / prometheus / sigstore / openssl / rdkafka / lz4-sys / zstd-sys / notify / chrono / bincode in the tree
+        # shared with ci-local.sh (P8-D17, extended by 14-27): anchored match, self-tested
         run: bash scripts/forbidden-crates.sh --self-test && bash scripts/forbidden-crates.sh
       - name: Phase 12 grep gates
         # shared with ci-local.sh (12-08, 12-18): one log path, no SetPartitionLeader,
@@ -75,6 +75,58 @@ jobs:
         # engine host, no Chronik text in the vendored driver, no InitCluster in the joiner,
         # clock gate over crates/ostro-server/src/{route,p13}
         run: bash scripts/p13-grep-gates.sh
+      - name: Phase 14 grep gates
+        # shared with check_p14_gates in ci-local.sh (14-27): no CC0/notify exception, no S3
+        # test server other than SeaweedFS, test endpoints only behind failpoints, no cluster
+        # CLI in scripts or chart files
+        run: bash scripts/p14-grep-gates.sh
+      - name: Strict clock gate (Phase 10 CLOCK_GATE + ostro-bridge)
+        # keep in sync with check_p14_gates in scripts/ci-local.sh
+        run: |
+          hits=$(grep -rnE "SystemTime::now\(|SystemClock\b|Instant::now\(" crates/ostro-server/src crates/ostro-partition/src crates/ostro-bridge/src $(ls -d crates/ostro-backup/src crates/ostro-triggers/src crates/ostro-objstore/src 2>/dev/null) | grep -v "crates/ostro-partition/src/clock.rs" | grep -v "crates/ostro-server/src/devclock.rs" | grep -v "clock-exempt:" || true)
+          test -z "$hits" || { echo "$hits"; exit 1; }
+      - name: Docs check (snippets + links, offline)
+        # 14-25 / 14-27: docs-check.sh, same as the "docs check" step of ci-local.sh
+        run: bash scripts/docs-check.sh
+
+  helm-chart:
+    name: helm chart (lint + kubeconform)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Offline Helm chart validation (lint + kubeconform)
+        # 14-13: helm lint --strict + kubeconform on the rendered chart; the pinned tools come
+        # from scripts/fetch-tools.sh. Same as the "helm check" step of ci-local.sh.
+        run: bash scripts/helm-check.sh
+
+  fuzz-smoke:
+    name: fuzz smoke (30 s per target)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the fuzz nightly (fuzz/rust-toolchain.toml)
+        run: |
+          NIGHTLY=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' fuzz/rust-toolchain.toml)
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          rustup run "$NIGHTLY" rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fuzz-smoke
+          workspaces: fuzz -> target
+      - name: Fuzz smoke (cargo-fuzz 0.13.2 via scripts/fetch-tools.sh)
+        # 14-27: the PR-time smoke (the nightly 30-minute runs live in fuzz.yml); same as the
+        # "fuzz smoke" step of ci-local.sh
+        env:
+          OSTRO_FUZZ_SECS: "30"
+        run: bash scripts/fuzz-smoke.sh
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-smoke-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
 
   test:
     name: test (${{ matrix.name }})
@@ -203,6 +255,26 @@ jobs:
           echo "$info"
           grep -q 'allocator=mimalloc' <<<"$info"
           grep -q "target=$T" <<<"$info"
+      - if: matrix.name == 'linux-x86_64-musl'
+        name: musl binary size limit (NFR-2.1, scripts/binary-size-limit)
+        # 14-27: same limit as check_musl_size in scripts/ci-local.sh and the release dry run
+        run: |
+          source scripts/lib/binary-size.sh
+          limit=$(ostro_max_binary_bytes)
+          bytes=$(stat -c %s "target/$T/release/ostro")
+          echo "size=$bytes limit=$limit"
+          test "$bytes" -lt "$limit"
+      - if: matrix.name == 'linux-x86_64-musl'
+        name: Release dry run + install tests (DIST-01)
+        # 14-11 + 14-27: reproducible tarballs, SHA256SUMS, ephemeral signature, install.sh
+        # against a local server; same as "release dry run + install tests" in ci-local.sh
+        run: |
+          bash scripts/release-dry-run.sh --target "$T"
+          bash scripts/test-install.sh
+      - if: matrix.name == 'linux-x86_64-musl'
+        name: Image build + verify (FROM scratch, no Docker)
+        # 14-12 + 14-27: same as "image build + verify" in ci-local.sh
+        run: bash scripts/build-image.sh
 
       # --- native legs: macOS arm64, linux gnu (fast feedback) ---
       - if: matrix.name == 'linux-x86_64-gnu'
@@ -236,6 +308,23 @@ jobs:
             echo "OSTRO_TEST_S3_BUCKET=ostro-test"
           } >> "$GITHUB_ENV"
       - if: matrix.name == 'linux-x86_64-gnu'
+        name: Start the Kafka test broker (scripts/test-services.sh)
+        # D-P14-44/46 + 14-31: the stock apache/kafka image has only a PLAINTEXT listener, so
+        # broker_auth (SASL PLAIN/SCRAM + TLS) would SKIP. scripts/test-services.sh starts the
+        # pinned Apache Kafka 4.1 (KRaft, Temurin JRE, checksum-verified) with PLAINTEXT, SASL
+        # and SSL listeners on loopback, the same broker ci-local uses. Exports the
+        # OSTRO_TEST_KAFKA_* env to the later steps of this leg (before `cargo test`, so the
+        # workspace run exercises the broker legs too, incl. the tenant quota/suspension
+        # pause test of kafka_trigger, which SKIPs without a broker).
+        run: |
+          bash scripts/fetch-tools.sh kafka jre
+          bash scripts/test-services.sh start kafka
+          eval "$(bash scripts/test-services.sh env)"
+          for v in $(compgen -v OSTRO_TEST_KAFKA_); do
+            printf '%s<<OSTRO_EOF\n%s\nOSTRO_EOF\n' "$v" "${!v}" >> "$GITHUB_ENV"
+          done
+          test -n "${OSTRO_TEST_KAFKA_BOOTSTRAP:-}"
+      - if: matrix.name == 'linux-x86_64-gnu'
         name: Export Phase 6 DB service URLs
         # 06-18: the postgres / mysql service containers above (healthy before the first
         # step). Same variable names as scripts/ci-local.sh; this leg only, so the other
@@ -267,6 +356,50 @@ jobs:
         run: |
           test -n "${OSTRO_TEST_S3_URL:-}"
           cargo test -p ostro --test bottomless_s3 --locked -- --nocapture
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: Kafka legs (broker)
+        # 14-31/14-32/14-34 TRIG-04: keep in sync with check_kafka_legs in scripts/ci-local.sh.
+        # broker_auth + the read-path suite against the test broker, the Kafka trigger incl.
+        # kafka_trigger::tenant_quota_and_suspension_pause_never_skip, leader failover and
+        # the crash loop. A SKIP fails the step: the broker must be up.
+        env:
+          OSTRO_KAFKA_CRASH_ITERS: "5"
+        run: |
+          set -euo pipefail
+          test -n "${OSTRO_TEST_KAFKA_BOOTSTRAP:-}"
+          leg() {
+            local out; out="$("$@" 2>&1)" || { echo "$out"; exit 1; }
+            tail -n 6 <<<"$out"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
+            if grep -q 'SKIP:' <<<"$out"; then echo "a Kafka test skipped"; exit 1; fi
+          }
+          leg cargo test -p ostro-kafka --locked --test broker_auth -- --test-threads=1 --nocapture
+          leg cargo test -p ostro-kafka --locked --features testkit --test broker -- --test-threads=1 --nocapture
+          leg cargo test -p ostro-server --locked --features kafka --test kafka_trigger -- --test-threads=1 --nocapture
+          cargo build -p ostro --features failpoints --target-dir target/failpoints --locked
+          OSTRO_FAILPOINT_BIN="$PWD/target/failpoints/debug/ostro" leg cargo test -p ostro-repl-conformance --locked --test kafka_failover -- --test-threads=1
+          leg cargo test -p ostro --locked --features failpoints --test kafka_crash -- --ignored --test-threads=1
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: whole-cluster restore (tier C, file:// + SeaweedFS)
+        # 14-30 BACK-05: 3 nodes -> SIGKILL -> ostro restore (seed) -> init + 2 joins -> RF 3,
+        # acked runs below the cut intact, above it absent. The s3_bucket variant uses this
+        # leg's SeaweedFS and must not SKIP. Keep in sync with check_cluster_restore in
+        # scripts/ci-local.sh.
+        env:
+          OSTRO_P13_REPORT_DIR: ${{ runner.temp }}/ostro-p13-reports
+        run: |
+          test -n "${OSTRO_TEST_S3_URL:-}"
+          cargo build -p ostro --features failpoints --target-dir target/failpoints --locked
+          out="$(cargo test --release -p ostro-repl-conformance --features failpoints --locked --test process_cluster_restore -- --ignored --test-threads=1 --nocapture 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -Eq 'test result: ok\. 2 passed' <<<"$out"
+          if grep -q 'SKIP:' <<<"$out"; then echo "process_cluster_restore skipped"; exit 1; fi
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: Jepsen smoke (180 s)
+        # 14-22 QA-05: 3 real processes behind the chaos proxy, auth + audit on, every fault
+        # class; same as the "jepsen smoke" step of ci-local.sh (the 2 x 30 min gate is run on
+        # a quiet machine, scripts/jepsen-run.sh gate).
+        run: bash scripts/jepsen-run.sh smoke
       - if: ${{ !matrix.zig }}
         name: semantics sleepers (serial)
         # WF-04 1,000-sleeper test: #[ignore]d in the parallel run, own process, one
@@ -320,6 +453,7 @@ jobs:
           cargo test -p ostro-server --features failpoints --test p13_promote --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test audit_journal --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test audit_log --locked -- --test-threads=1
+          cargo test -p ostro-server --features failpoints --test p14_test_hooks --locked -- --test-threads=1
       - if: matrix.name == 'linux-x86_64-gnu'
         name: Replication mutant matrix
         # keep in sync with check_repl_mutants in scripts/ci-local.sh (12-18): every
@@ -332,13 +466,13 @@ jobs:
           ! grep -q 'SKIP (pending)' <<<"$out"
       - if: matrix.name == 'linux-x86_64-gnu'
         name: Phase 13 mutant matrix
-        # keep in sync with check_p13_mutants in scripts/ci-local.sh (13-18): all eight
+        # keep in sync with check_p13_mutants in scripts/ci-local.sh (13-18, 14-33): all nine
         # Phase 13 mutants must bite and none may be skipped
         run: |
           out="$(OSTRO_P13_REQUIRE_ALL=1 cargo test -p ostro-repl-conformance --features failpoints --locked --test mutants_p13 -- --test-threads=1 --nocapture 2>&1)" || { echo "$out"; exit 1; }
           grep -E 'MUTANT |test result' <<<"$out" || true
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
-          test "$(grep -c 'FAILED as expected' <<<"$out")" -ge 8
+          test "$(grep -c 'FAILED as expected' <<<"$out")" -ge 9
           ! grep -q 'SKIP' <<<"$out"
       - if: matrix.name == 'linux-x86_64-gnu'
         name: WIT fixture lines (13-07, ENG-10)
