@@ -542,7 +542,18 @@ Plans:
   3. The embedded API is documented, semver-stable (public surface listed and checked in CI), and an example crate builds in CI.
   4. A node configured as ephemeral-disk, started with an empty data dir, restores from the bottomless bucket plus its peers and rejoins without operator steps; acknowledged runs are never lost across a full local-disk wipe of one node (tier-C test).
   5. No customer-hosted database is required in any mode.
-**Plans**: TBD
+**Plans**: 9 plans (4 waves)
+
+Plans:
+- [ ] 15-01-PLAN.md — `ostro-embedded` crate: Node/NodeBuilder facade over `Server::start`, own non-exhaustive types, open/deploy/run/await/signal/list/close tests (W1)
+- [ ] 15-03-PLAN.md — Seed-side `replace_same_advertise` in `/v1/cluster/join` (dead same-address member force-removed, live twin refused) + `cluster join --replace-same-advertise` (W1)
+- [ ] 15-02-PLAN.md — `[node] disk = "ephemeral"` + `[cluster.auto_join]`: boot rule, automatic join on an empty dir, sole-node bucket restore, config fixtures (W2)
+- [ ] 15-04-PLAN.md — Embedded kill -9 + reopen crash test with an acked-run oracle (W2)
+- [ ] 15-05-PLAN.md — Server<->embedded data-dir round trip (tier A) and embedded dir grown to RF=3 (tier C) (W2)
+- [ ] 15-06-PLAN.md — Public-API snapshot gate, compile test, out-of-workspace example crate, CI hunks (W2)
+- [ ] 15-07-PLAN.md — docs/embedded.md and docs/ephemeral-disk.md with snippet-checked code (W3)
+- [ ] 15-08-PLAN.md — Tier C: wipe one node's disk in a 3-node cluster, rejoin, no lost acked runs (W3)
+- [ ] 15-09-PLAN.md — Gate: ci-local steps, CHANGELOG, evidence, requirement ticks (W4)
 
 ## Progress
 
