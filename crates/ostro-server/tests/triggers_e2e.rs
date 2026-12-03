@@ -337,9 +337,10 @@ async fn github_slack_hmac_hooks() {
 /// once.
 ///
 /// The layout is read off this test binary's own path: the nearest ancestor holding
-/// `CACHEDIR.TAG` is the target dir, and the first component below it is either the
-/// profile (`debug` / `release`) or, for a `--target <triple>` build such as the musl CI
-/// legs (`cargo-zigbuild test --target ...`), the triple followed by the profile. Building
+/// `CACHEDIR.TAG` or `.rustc_info.json` (else one named `target`) is the target dir, and
+/// the first component below it is either the profile (`debug` / `release`) or, for a
+/// `--target <triple>` build such as the musl CI legs (`cargo-zigbuild test --target
+/// ...`), the triple followed by the profile. Building
 /// with the same `--target` reuses the artifacts this test run already built (and the
 /// zig linker env that `cargo-zigbuild` passes down); building for the host instead would
 /// compile the whole workspace a second time, which filled the CI runner's disk.
@@ -350,8 +351,14 @@ fn ostro_bin() -> PathBuf {
         let target = exe
             .ancestors()
             .skip(1)
-            .find(|d| d.join("CACHEDIR.TAG").is_file())
-            .unwrap_or_else(|| panic!("no target dir (CACHEDIR.TAG) above {}", exe.display()))
+            .find(|d| d.join("CACHEDIR.TAG").is_file() || d.join(".rustc_info.json").is_file())
+            // A cache-restored target dir (CI's rust-cache) may lack both markers.
+            .or_else(|| {
+                exe.ancestors()
+                    .skip(1)
+                    .find(|d| d.file_name().is_some_and(|n| n == "target"))
+            })
+            .unwrap_or_else(|| panic!("no target dir above {}", exe.display()))
             .to_path_buf();
         let rel: Vec<String> = exe
             .strip_prefix(&target)

@@ -306,6 +306,8 @@ async fn fatal_apply_stops_before_applied() {
     let a = create(&c.h(1), "a").await.unwrap();
     let err = c.h(1).propose(b"halt:newer entry".to_vec()).await.unwrap_err();
     assert_eq!(err, ProposeError::Fatal("newer entry".into()));
+    // The status snapshot is published after the proposer is answered.
+    until("fatal in status", || c.h(1).status().fatal.is_some()).await;
     let s = c.h(1).status();
     assert_eq!(s.fatal.as_deref(), Some("newer entry"), "{:?}", s);
     assert!(s.failed.as_deref().unwrap_or("").contains("newer entry"), "{:?}", s);
