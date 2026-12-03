@@ -3554,6 +3554,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ostro-embedded"
+version = "1.0.0-rc.1"
+dependencies = [
+ "bytes",
+ "ostro-api",
+ "ostro-cluster",
+ "ostro-server",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ostro-engine"
 version = "1.0.0-rc.1"
 dependencies = [

@@ -1,0 +1,24 @@
+[package]
+name = "ostro-embedded"
+description = "Run a full Ostro node inside your process from a local data directory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ostro-server = { path = "../ostro-server" }
+ostro-api = { path = "../ostro-api" }
+ostro-cluster = { path = "../ostro-cluster" }
+bytes.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
