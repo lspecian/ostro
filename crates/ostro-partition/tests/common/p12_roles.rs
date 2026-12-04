@@ -4,6 +4,7 @@
 #![allow(dead_code, clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,9 @@ pub struct FakeAssignments {
     tx: watch::Sender<Arc<Vec<PartitionAssignmentView>>>,
     pub term_requests: Mutex<Vec<(PartitionId, Epoch)>>,
     pub resignations: Mutex<Vec<(PartitionId, Epoch)>>,
+    /// While set, a term request does not return (meta is slow) until `release_terms`.
+    hold_terms: AtomicBool,
+    released: tokio::sync::Notify,
 }
 
 impl FakeAssignments {
@@ -63,7 +67,20 @@ impl FakeAssignments {
             tx: watch::channel(Arc::new(views)).0,
             term_requests: Mutex::new(Vec::new()),
             resignations: Mutex::new(Vec::new()),
+            hold_terms: AtomicBool::new(false),
+            released: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Term requests from now on stay pending until [`FakeAssignments::release_terms`].
+    pub fn hold_terms(&self) {
+        self.hold_terms.store(true, Ordering::SeqCst);
+    }
+
+    /// Every pending term request returns; later ones return at once.
+    pub fn release_terms(&self) {
+        self.hold_terms.store(false, Ordering::SeqCst);
+        self.released.notify_waiters();
     }
 
     /// Replace (or add) the assignment of `v.partition`.
@@ -98,7 +115,15 @@ impl AssignmentSource for FakeAssignments {
     }
     fn request_term(&self, p: PartitionId, min_epoch: Epoch) -> BoxFuture<'_, ()> {
         self.term_requests.lock().unwrap().push((p, min_epoch));
-        Box::pin(async {})
+        Box::pin(async move {
+            loop {
+                let released = self.released.notified();
+                if !self.hold_terms.load(Ordering::SeqCst) {
+                    return;
+                }
+                released.await;
+            }
+        })
     }
     fn resign(&self, p: PartitionId, epoch: Epoch) -> BoxFuture<'_, ()> {
         self.resignations.lock().unwrap().push((p, epoch));

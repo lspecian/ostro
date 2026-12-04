@@ -125,5 +125,9 @@ ostro-kafka = { path = "../ostro-kafka", features = ["testkit"] }
 name = "failpoints_phase5"
 required-features = ["failpoints"]
 
+[[test]]
+name = "meta_stall_contact"
+required-features = ["failpoints"]
+
 [lints]
 workspace = true

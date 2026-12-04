@@ -504,6 +504,7 @@ pub(crate) fn spawn_driver(
         failed: false,
         resigned: None,
         term: None,
+        term_task: None,
         quiesced: false,
         asg_open: true,
         cmds_open: true,
@@ -563,6 +564,9 @@ struct RoleDriver {
     /// The last epoch this node resigned (once per epoch, W3).
     resigned: Option<Epoch>,
     term: Option<TermRequest>,
+    /// The fresh-term request still running, with its `min_epoch` (p12-seed1741: one at a
+    /// time per epoch; see `request_term`).
+    term_task: Option<(Epoch, JoinHandle<()>)>,
     quiesced: bool,
     asg_open: bool,
     cmds_open: bool,
@@ -764,6 +768,18 @@ impl RoleDriver {
             due: false,
             timer: Box::pin(tokio::time::sleep(self.env.cfg.term_retry)),
         });
+        // p12-seed1741: a request for the same epoch that has not returned yet is still
+        // working (a read barrier and an `ElectLeader`, each retried for up to 30 s while
+        // metadata commits are slow): wait for it instead of stacking another one every
+        // `term_retry`. Under a metadata fsync stall the stacked requests multiplied the
+        // load on the stalled group (18 read barriers and 8 duplicate `ElectLeader`s in a
+        // row in the campaign's meta log). A request for another epoch goes out at once.
+        if let Some((epoch, task)) = &self.term_task
+            && *epoch == min_epoch
+            && !task.is_finished()
+        {
+            return;
+        }
         info!(
             partition = self.p.0,
             min_epoch = min_epoch.0,
@@ -771,7 +787,8 @@ impl RoleDriver {
         );
         let src = Arc::clone(&self.env.source);
         let p = self.p;
-        tokio::spawn(async move { src.request_term(p, min_epoch).await });
+        let task = tokio::spawn(async move { src.request_term(p, min_epoch).await });
+        self.term_task = Some((min_epoch, task));
     }
 
     async fn stop_follower(&mut self) {

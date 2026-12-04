@@ -429,6 +429,54 @@ async fn failed_leader_steps_down_and_resigns_once() {
     node.shutdown().await.expect("shutdown");
 }
 
+/// p12-seed1741: a fresh-term request that meta has not answered yet is not stacked. The
+/// role driver re-sends a request every `term_retry`; while the previous one for the same
+/// epoch is still running (slow metadata commits), it waits for it instead. Once it
+/// returns without the term, the next retry sends a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unanswered_term_request_is_not_stacked() {
+    let tmp = ostro_testkit::fs::tempdir();
+    let fol = FakeFollower::new();
+    // Session 1: leads at epoch 1 (LeaderAnnounced{1} logged).
+    {
+        let asg = FakeAssignments::new(1, vec![solo(0, 1, 1)]);
+        let node = open(roles_cfg(tmp.path(), 1, 1, &asg, &fol)).await;
+        wait_leader(&node, 0, 1).await;
+        node.shutdown().await.expect("shutdown");
+    }
+    // Session 2: meta still at epoch 1, so the restart asks for a fresh term >= 2, and
+    // meta takes its time to answer.
+    let asg = FakeAssignments::new(1, vec![solo(0, 1, 1)]);
+    asg.hold_terms();
+    let mut cfg = roles_cfg(tmp.path(), 1, 1, &asg, &fol);
+    cfg.roles.term_retry = Duration::from_millis(50);
+    let node = open(cfg).await;
+    p12_roles::eventually("request_term(p0, 2)", || {
+        asg.term_requests() == vec![(P0, Epoch(2))]
+    })
+    .await;
+    // Twenty retry periods: still the one request (it used to be one per period).
+    sleep(Duration::from_millis(1000)).await;
+    assert_eq!(
+        asg.term_requests(),
+        vec![(P0, Epoch(2))],
+        "requests stacked while the first was unanswered"
+    );
+    assert_eq!(*node.role(P0).unwrap().borrow(), PartitionRole::Offline);
+    // It returns without the term (meta unchanged): the next retry asks again.
+    asg.release_terms();
+    p12_roles::eventually("a second request after the first returned", || {
+        asg.term_requests().len() >= 2
+    })
+    .await;
+    assert!(asg.term_requests().iter().all(|r| *r == (P0, Epoch(2))));
+    // Meta grants it: the partition leads.
+    asg.set(solo(0, 1, 2));
+    wait_leader(&node, 0, 2).await;
+    assert_eq!(term_started(&events_of(&node, 0)), vec![2]);
+    node.shutdown().await.expect("shutdown");
+}
+
 /// p12-wedge (10k campaign, seed 1741, fault ~641): a leader that self-demotes while
 /// `Announcing` (its `LeaderAnnounced{e}` refused on `NotEnoughReplicas`, nothing appended
 /// at `e`) must not wedge once metadata contact returns. Meta still names it leader at `e`;

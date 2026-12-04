@@ -22,7 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -212,6 +212,9 @@ const CTX_LEN: usize = 17;
 /// Ostro (13-05): a follower keeps running lease rounds while its anchor was asked for
 /// within this window (the first ask starts them).
 const LEASE_DEMAND_WINDOW: Duration = Duration::from_secs(10);
+/// Ostro (p12-seed1741): a driver cycle at least this long is logged at warn. Such a stall
+/// silences the node towards its peers (heartbeats, votes, acks) for its whole length.
+const CYCLE_STALL_WARN: Duration = Duration::from_secs(1);
 
 /// Handle to a running driver. Cheap to clone.
 #[derive(Clone)]
@@ -225,6 +228,10 @@ pub struct RaftHandle {
     lease_anchor: Arc<AtomicU64>,
     /// Ostro (13-05): milliseconds since `epoch` + 1 when the anchor was last asked for.
     lease_wanted: Arc<AtomicU64>,
+    /// Ostro (p12-seed1741): see [`RaftHandle::cycle_busy_for`]. 0 = waiting for events
+    /// with nothing pending; else milliseconds since `epoch` (at least 1) up to which every
+    /// queued event has been handled.
+    cycle_progress: Arc<AtomicU64>,
 }
 
 impl RaftHandle {
@@ -278,6 +285,24 @@ impl RaftHandle {
         match self.leader_contact.load(Ordering::Relaxed) {
             0 => None,
             ms => Some(self.epoch.elapsed().saturating_sub(Duration::from_millis(ms))),
+        }
+    }
+
+    /// Ostro (p12-seed1741): how far the driver loop lags behind its queue: zero while it
+    /// waits for events with nothing pending, else the time since the last instant up to
+    /// which every queued event (an incoming leader message included) has been handled.
+    /// It grows while one cycle is stuck (a slow fsync of the log or the state file, a
+    /// stalled apply) and drops once the cycle after it handled what queued up meanwhile.
+    ///
+    /// [`RaftHandle::leader_contact_age`] only advances while the loop runs, so a contact
+    /// age above a timeout means "the leader went quiet" only while this is small; while it
+    /// is large, the age measures this node's own stall and says nothing about the leader.
+    pub fn cycle_busy_for(&self) -> Duration {
+        // Acquire pairs with the driver's Release store at the end of a cycle: a caller
+        // reading this first and the contact second sees every contact the cycle recorded.
+        match self.cycle_progress.load(Ordering::Acquire) {
+            0 => Duration::ZERO,
+            ms => self.epoch.elapsed().saturating_sub(Duration::from_millis(ms)),
         }
     }
 
@@ -456,6 +481,7 @@ impl RaftDriver {
         let leader_contact = Arc::new(AtomicU64::new(0));
         let lease_anchor = Arc::new(AtomicU64::new(0));
         let lease_wanted = Arc::new(AtomicU64::new(0));
+        let cycle_progress = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
         let heartbeat_every = config.tick_interval * config.heartbeat_tick.max(1) as u32;
         let read_timeout = config.tick_interval * (config.election_tick.max(1) as u32) * 2;
@@ -480,6 +506,7 @@ impl RaftDriver {
             seen_leader: (0, 0, false),
             lease_anchor: lease_anchor.clone(),
             lease_wanted: lease_wanted.clone(),
+            cycle_progress: cycle_progress.clone(),
             lease_inflight: None,
             lease_last_issue: None,
             heartbeat_every,
@@ -497,7 +524,7 @@ impl RaftDriver {
             .name(format!("raft-{}", config.id))
             .spawn(move || core.run(rx, tick))?;
         Ok(Self {
-            handle: RaftHandle { tx, status: status_rx, leader_contact, epoch, lease_anchor, lease_wanted },
+            handle: RaftHandle { tx, status: status_rx, leader_contact, epoch, lease_anchor, lease_wanted, cycle_progress },
             thread: Some(thread),
             #[cfg(test)]
             store: test_store,
@@ -559,6 +586,8 @@ struct DriverCore<S: StateMachine, O: Outbox> {
     seen_leader: (u64, u64, bool),
     lease_anchor: Arc<AtomicU64>,
     lease_wanted: Arc<AtomicU64>,
+    /// Ostro (p12-seed1741): [`RaftHandle::cycle_busy_for`].
+    cycle_progress: Arc<AtomicU64>,
     /// The lease round in flight: (context sequence, send instant).
     lease_inflight: Option<(u64, Instant)>,
     lease_last_issue: Option<Instant>,
@@ -588,8 +617,25 @@ impl<S: StateMachine, O: Outbox> DriverCore<S, O> {
     fn run(&mut self, rx: Receiver<Event>, tick: Duration) {
         let mut next_tick = Instant::now() + tick;
         loop {
-            let timeout = next_tick.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(timeout) {
+            // Ostro (p12-seed1741): `cycle_progress` (see `RaftHandle::cycle_busy_for`). It
+            // reads 0 only while the loop blocks with an empty queue. A cycle publishes the
+            // instant it read the queue once it handled what it read, so after a stuck cycle
+            // the value stays old until the next cycle handled the messages that queued up
+            // meanwhile (a leader's heartbeat among them).
+            let next = match rx.try_recv() {
+                Ok(ev) => Ok(ev),
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => {
+                    self.cycle_progress.store(0, Ordering::Release);
+                    let timeout = next_tick.saturating_duration_since(Instant::now());
+                    let next = rx.recv_timeout(timeout);
+                    self.cycle_progress.store(self.epoch_ms(), Ordering::Release);
+                    next
+                }
+            };
+            let read_at = Instant::now();
+            let read_at_ms = self.epoch_ms();
+            match next {
                 Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(ev) => {
                     if self.handle_event(ev) {
@@ -643,6 +689,22 @@ impl<S: StateMachine, O: Outbox> DriverCore<S, O> {
                 return;
             }
             self.track_leader_change();
+            // Ostro (p12-seed1741): a leader's contact is "now" again once its cycle is over;
+            // otherwise a cycle stuck in an fsync left a stale contact behind the moment the
+            // loop went idle (the watchdog would read an idle loop with an old contact).
+            if self.node.raft.state == StateRole::Leader {
+                self.touch_leader_contact();
+            }
+            let took = read_at.elapsed();
+            if took >= CYCLE_STALL_WARN {
+                tracing::warn!(
+                    "Raft node {}: one driver cycle took {} ms (log/state fsync or apply stalled; \
+                     peers saw no messages from this node meanwhile)",
+                    self.id,
+                    took.as_millis()
+                );
+            }
+            self.cycle_progress.store(read_at_ms, Ordering::Release);
         }
         self.fail_pending(ProposeError::Stopped);
         self.fail_reads(ProposeError::Stopped);
@@ -1091,8 +1153,12 @@ impl<S: StateMachine, O: Outbox> DriverCore<S, O> {
     }
 
     fn touch_leader_contact(&self) {
-        let ms = self.epoch.elapsed().as_millis() as u64;
-        self.leader_contact.store(ms.max(1), Ordering::Relaxed);
+        self.leader_contact.store(self.epoch_ms(), Ordering::Relaxed);
+    }
+
+    /// Milliseconds since `epoch`, at least 1 (0 encodes "never" / "idle").
+    fn epoch_ms(&self) -> u64 {
+        (self.epoch.elapsed().as_millis() as u64).max(1)
     }
 
     fn fail_pending(&mut self, err: ProposeError) {
@@ -1185,10 +1251,15 @@ mod tests {
     use tempfile::TempDir;
 
     /// `create:<name>` succeeds once per name; the state is shared so tests can read it.
+    /// Ostro (p12-seed1741): `stall` blocks the applying driver thread for that many ms
+    /// (this node only; `Names::stall`), standing in for a stuck meta fsync.
     #[derive(Default, Clone)]
-    pub(super) struct Names(Arc<Mutex<(BTreeSet<String>, Vec<String>)>>);
+    pub(super) struct Names(Arc<Mutex<(BTreeSet<String>, Vec<String>)>>, Arc<AtomicU64>);
 
     impl Names {
+        pub(super) fn stall(&self, ms: u64) {
+            self.1.store(ms, Ordering::Relaxed);
+        }
         pub(super) fn set(&self) -> BTreeSet<String> {
             self.0.lock().unwrap().0.clone()
         }
@@ -1203,6 +1274,10 @@ mod tests {
             // Ostro (13-05): `halt:<x>` is an entry this state machine refuses.
             if let Some(why) = cmd.strip_prefix("halt:") {
                 return Err(FatalApply(why.to_string()));
+            }
+            if cmd == "stall" {
+                std::thread::sleep(Duration::from_millis(self.1.load(Ordering::Relaxed)));
+                return Ok(b"stalled".to_vec());
             }
             let mut st = self.0.lock().unwrap();
             st.1.push(cmd.clone());
@@ -1408,6 +1483,57 @@ mod tests {
         c.settle(r.index).await;
         for id in &c.ids {
             assert_eq!(c.sms[id].set(), BTreeSet::from(["x".to_string()]), "node {}", id);
+        }
+    }
+
+    /// Ostro (p12-seed1741): a follower whose driver thread is stuck in one cycle (here an
+    /// apply, in production a meta fsync) shows it in `cycle_busy_for`, and the lag only
+    /// drops once the leader's messages that queued meanwhile are handled: a caller that
+    /// reads the lag first and the contact age second never sees a small lag with a contact
+    /// older than the stall threshold (the server's self-demotion watchdog relies on it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cycle_busy_for_tracks_a_stuck_cycle() {
+        const STALL: u64 = 1500;
+        const T: Duration = Duration::from_millis(600);
+        let c = Cluster::new(&[1, 2, 3], config);
+        let leader = c.leader().await;
+        let f = *c.ids.iter().find(|&&i| i != leader).unwrap();
+        c.h(f).wait_for_leader().await.unwrap();
+        let r = create(&c.h(leader), "warm").await.unwrap();
+        c.settle(r.index).await;
+        c.sms[&f].stall(STALL);
+        let h = c.h(f);
+        let watch = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_millis(STALL * 3);
+            let (mut max_busy, mut max_age) = (Duration::ZERO, Duration::ZERO);
+            while Instant::now() < end {
+                let busy = h.cycle_busy_for();
+                let age = h.leader_contact_age().expect("follower heard the leader");
+                max_busy = max_busy.max(busy);
+                max_age = max_age.max(age);
+                assert!(
+                    busy > T / 2 || age <= T,
+                    "small lag {busy:?} with a stale contact {age:?}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (max_busy, max_age)
+        });
+        // The leader commits the entry with the other follower; `f` applies it and blocks.
+        let r = c.h(leader).propose(b"stall".to_vec()).await.unwrap();
+        assert_eq!(r.result, b"stalled");
+        let (max_busy, max_age) = watch.join().unwrap();
+        // The stall is visible in both values; only the lag says it is this node's own.
+        assert!(max_busy >= Duration::from_millis(STALL - 300), "lag {max_busy:?}");
+        assert!(max_age >= Duration::from_millis(STALL - 300), "contact age {max_age:?}");
+        c.settle(r.index).await;
+        c.sms[&f].stall(0);
+        // Caught up: both drop back (the next cycle handles what queued during the stall).
+        let h = c.h(f);
+        let end = Instant::now() + Duration::from_secs(5);
+        while h.cycle_busy_for() >= T / 2 || h.leader_contact_age().unwrap() >= T {
+            assert!(Instant::now() < end, "lag {:?} / contact {:?} after the stall", h.cycle_busy_for(), h.leader_contact_age());
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 

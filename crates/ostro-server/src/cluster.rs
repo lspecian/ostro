@@ -60,7 +60,9 @@
 //! Pattern 4). Contact back: the real view returns and the node asks for a fresh term.
 //! Counted by `ostro_repl_self_demotions_total`. A node that is the sole voter and leads
 //! never self-demotes: it is its own metadata quorum, and its contact only ages while its
-//! own meta Raft loop is paused (`contact_lost`).
+//! own meta Raft loop is paused (`contact_lost`). No node changes its demotion state while
+//! its own meta Raft loop is stuck in one cycle (a meta fsync stall, p12-seed1741): the
+//! contact age then measures that stall, not the leader's silence.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -1334,24 +1336,42 @@ fn views_of(
         .collect()
 }
 
-/// Whether node `me` lost metadata contact (self-demotion): its last contact with the meta
-/// leader (`age`, refreshed by the meta Raft loop) is older than `session_timeout` — unless
-/// `me` is the sole voter and leads, live (bug hunt p13-offline). A single voter is its own
-/// metadata quorum and cannot be cut off from it; its contact only ages while its own Raft
-/// loop is paused (a slow meta fsync, a process stall), and demoting then took every
-/// partition of a single node offline (leader 0, `503 partition_offline`) for a watchdog
-/// period and bumped every epoch with a fresh term. A stopped or halted driver
-/// (`failed` / `fatal`) and a joint configuration still follow the age rule.
+/// Whether node `me` lost metadata contact (self-demotion), given whether it was demoted
+/// (`was`): its last contact with the meta leader (`age`, refreshed by the meta Raft loop)
+/// is older than `session_timeout` — unless `me` is the sole voter and leads, live (bug
+/// hunt p13-offline). A single voter is its own metadata quorum and cannot be cut off from
+/// it; its contact only ages while its own Raft loop is paused (a slow meta fsync, a
+/// process stall), and demoting then took every partition of a single node offline (leader
+/// 0, `503 partition_offline`) for a watchdog period and bumped every epoch with a fresh
+/// term. A stopped or halted driver (`failed` / `fatal`) and a joint configuration still
+/// follow the age rule.
+///
+/// p12-seed1741: the same holds for any node while its own meta Raft loop is stuck in one
+/// cycle (`busy`, [`ostro_meta::RaftHandle::cycle_busy_for`], above half the timeout): the
+/// contact age then measures that stall, not the leader's silence, and the messages the
+/// leader sent meanwhile are still queued. Such a node keeps its current state (`was`) and
+/// decides again once its loop caught up. Under host I/O contention the meta fsyncs of
+/// every node stalled for 6-15 s at a time; each stall demoted every partition leader (the
+/// meta leader included, which touches its own contact on every cycle), every demotion cost
+/// a fresh term (two metadata commits of ~30 s each then) and an ISR re-expansion, and the
+/// next stall cut the takeover off again: no partition led for minutes. Self-demotion only
+/// gets clients a fast 503; zombie safety does not depend on it (module docs).
 fn contact_lost(
     status: &RaftStatus,
     me: u64,
     age: Option<Duration>,
+    busy: Duration,
     session_timeout: Duration,
+    was: bool,
 ) -> bool {
     let sole_voter = status.voters == [me]
         && (status.voters_outgoing.is_empty() || status.voters_outgoing == [me]);
-    if sole_voter && status.is_leader && status.failed.is_none() && status.fatal.is_none() {
+    let running = status.failed.is_none() && status.fatal.is_none();
+    if sole_voter && status.is_leader && running {
         return false;
+    }
+    if running && busy > session_timeout / 2 {
+        return was;
     }
     age.is_some_and(|age| age > session_timeout)
 }
@@ -1412,13 +1432,17 @@ impl MetaAssignments {
                     _ = stop.cancelled() => return,
                     _ = tick.tick() => {}
                 }
+                let was = *demoted_tx.borrow();
+                // The loop's lag first, then the contact (see `cycle_busy_for`).
+                let busy = raft.cycle_busy_for();
                 let lost = contact_lost(
                     &raft.status(),
                     node_id,
                     raft.leader_contact_age(),
+                    busy,
                     session_timeout,
+                    was,
                 );
-                let was = *demoted_tx.borrow();
                 if lost != was {
                     demoted_tx.send_replace(lost);
                     if lost {
@@ -1916,37 +1940,86 @@ mod tests {
         }
     }
 
+    /// `contact_lost` for node 1 with an idle meta loop, not demoted before.
+    fn lost(s: &RaftStatus, age: Option<Duration>) -> bool {
+        contact_lost(s, 1, age, Duration::ZERO, T, false)
+    }
+
     #[test]
     fn sole_leading_voter_never_loses_contact() {
-        assert!(!contact_lost(&status(&[1], true), 1, STALE, T));
-        assert!(!contact_lost(&status(&[1], true), 1, FRESH, T));
-        assert!(!contact_lost(&status(&[1], true), 1, None, T));
+        assert!(!lost(&status(&[1], true), STALE));
+        assert!(!lost(&status(&[1], true), FRESH));
+        assert!(!lost(&status(&[1], true), None));
         // Learners do not change the quorum.
         let mut s = status(&[1], true);
         s.learners = vec![2];
-        assert!(!contact_lost(&s, 1, STALE, T));
+        assert!(!lost(&s, STALE));
     }
 
     #[test]
     fn age_rule_everywhere_else() {
         // Several voters (leader or not).
-        assert!(contact_lost(&status(&[1, 2, 3], true), 1, STALE, T));
-        assert!(contact_lost(&status(&[1, 2, 3], false), 1, STALE, T));
-        assert!(!contact_lost(&status(&[1, 2, 3], false), 1, FRESH, T));
-        assert!(!contact_lost(&status(&[1, 2, 3], false), 1, None, T));
+        assert!(lost(&status(&[1, 2, 3], true), STALE));
+        assert!(lost(&status(&[1, 2, 3], false), STALE));
+        assert!(!lost(&status(&[1, 2, 3], false), FRESH));
+        assert!(!lost(&status(&[1, 2, 3], false), None));
         // A sole voter that does not lead (campaigning), or is not this node.
-        assert!(contact_lost(&status(&[1], false), 1, STALE, T));
-        assert!(contact_lost(&status(&[2], false), 1, STALE, T));
+        assert!(lost(&status(&[1], false), STALE));
+        assert!(lost(&status(&[2], false), STALE));
         // Joint configuration leaving other voters.
         let mut s = status(&[1], true);
         s.voters_outgoing = vec![1, 2, 3];
-        assert!(contact_lost(&s, 1, STALE, T));
+        assert!(lost(&s, STALE));
         // A stopped or halted meta driver.
         let mut s = status(&[1], true);
         s.failed = Some("EIO".into());
-        assert!(contact_lost(&s, 1, STALE, T));
+        assert!(lost(&s, STALE));
         let mut s = status(&[1], true);
         s.fatal = Some("FatalApply".into());
-        assert!(contact_lost(&s, 1, STALE, T));
+        assert!(lost(&s, STALE));
+    }
+
+    /// p12-seed1741: a node whose own meta Raft loop is stuck in one cycle keeps its state,
+    /// whatever the contact age; it decides again once the loop caught up.
+    #[test]
+    fn own_meta_loop_stall_keeps_the_current_state() {
+        let stuck = Duration::from_secs(13);
+        for leader in [true, false] {
+            let s = status(&[1, 2, 3], leader);
+            // The campaign sequence: contact, then a 13 s fsync stall (contact age = stall).
+            assert!(
+                !contact_lost(&s, 1, Some(stuck), stuck, T, false),
+                "leader {leader}"
+            );
+            // Already demoted (a real loss before the stall): stays demoted, even though
+            // the stale contact would read as fresh were the stall over.
+            assert!(
+                contact_lost(&s, 1, Some(stuck), stuck, T, true),
+                "leader {leader}"
+            );
+            assert!(
+                contact_lost(&s, 1, FRESH, stuck, T, true),
+                "leader {leader}"
+            );
+            // Up to half the timeout is a normal cycle: the age rule applies.
+            assert!(
+                contact_lost(&s, 1, STALE, T / 2, T, false),
+                "leader {leader}"
+            );
+            assert!(
+                !contact_lost(&s, 1, FRESH, T / 2, T, true),
+                "leader {leader}"
+            );
+            // Caught up: the leader's silence counts again.
+            assert!(contact_lost(&s, 1, Some(stuck), Duration::ZERO, T, false));
+            assert!(!contact_lost(&s, 1, FRESH, Duration::ZERO, T, true));
+        }
+        // A stopped or halted driver makes no progress at all: the age rule, as before.
+        let mut s = status(&[1, 2, 3], false);
+        s.failed = Some("EIO".into());
+        assert!(contact_lost(&s, 1, STALE, stuck, T, false));
+        let mut s = status(&[1, 2, 3], false);
+        s.fatal = Some("FatalApply".into());
+        assert!(contact_lost(&s, 1, STALE, stuck, T, false));
     }
 }
