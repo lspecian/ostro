@@ -670,3 +670,20 @@ proptest! {
         prop_assert!(reverify(b"x", &[stored], &[k]).is_err());
     }
 }
+
+/// Fuzz regression (signature_parse): a stray CR inside a minisig comment used to be eaten one
+/// per parse of the stored text, so the normalisation was not stable. Now rejected.
+#[test]
+fn minisig_with_carriage_return_in_comment_is_rejected() {
+    let raw = include_bytes!(
+        "../../../fuzz/regressions/signature_parse/minisig-cr-normalisation-40ffc49d7dcc"
+    );
+    if let Ok(sig) = parse_signature(raw) {
+        assert_eq!(parse_signature(sig.stored_bytes()).unwrap(), sig);
+    }
+    let sig = String::from_utf8(fixture("blob.bin.minisig")).unwrap_or_default();
+    if let Some((first, rest)) = sig.split_once('\n') {
+        let cr = format!("{first}\r\r\n{rest}");
+        assert!(parse_signature(cr.as_bytes()).is_err());
+    }
+}

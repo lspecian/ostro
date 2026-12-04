@@ -203,6 +203,14 @@ impl CronSpec {
                 expr: expr.to_owned(),
                 reason: e.to_string(),
             })?;
+        // croner accepts a field with no members (a lone `,`), and then its search walks every
+        // year to its limit before giving up: seconds of CPU per parse. Reject it up front.
+        if let Some(field) = empty_field(&cron) {
+            return Err(CronError::Expr {
+                expr: expr.to_owned(),
+                reason: format!("the {field} field matches nothing"),
+            });
+        }
         let zone = DualZone::load(timezone)?;
         let spec = Self {
             expr: expr.to_owned(),
@@ -414,6 +422,26 @@ impl CronSpec {
             }
             width = width.saturating_mul(2);
         }
+    }
+}
+
+/// The first time-of-day / month / year field of `cron` that has no member (cheap bit probes;
+/// the day fields are left to the bounded probe in [`CronSpec::parse`]).
+fn empty_field(cron: &croner::Cron) -> Option<&'static str> {
+    let p = &cron.pattern;
+    let any = |n: u32, f: &dyn Fn(u32) -> bool| (0..n).any(f);
+    if !any(60, &|v| p.second_match(v).unwrap_or(false)) {
+        Some("seconds")
+    } else if !any(60, &|v| p.minute_match(v).unwrap_or(false)) {
+        Some("minutes")
+    } else if !any(24, &|v| p.hour_match(v).unwrap_or(false)) {
+        Some("hours")
+    } else if !(1..=12).any(|v| p.month_match(v).unwrap_or(false)) {
+        Some("month")
+    } else if !(1..=9999).any(|y| p.year_match(y).unwrap_or(false)) {
+        Some("year")
+    } else {
+        None
     }
 }
 

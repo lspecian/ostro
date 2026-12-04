@@ -57,7 +57,9 @@ ostro-testkit = { path = "crates/ostro-testkit" }
 # Phase 4 single-node server (versions verified 2026-11-18)
 utoipa = { version = "6.0.0", features = ["macros"] }
 utoipa-axum = "0.3.0"
-serde_json = "1"
+# float_roundtrip: parse f64 exactly (default parser can be 1 ULP off, so a JSON number
+# re-serialised and re-parsed changed value; found by the rest_json fuzz target).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
 # exact: locked decision (Phase 4 research); chrono is banned
 jiff = { version = "=1.0.1", features = ["serde", "tzdb-bundle-always"] }

@@ -619,3 +619,27 @@ proptest! {
         prop_assert!(elapsed.as_millis() < 250, "{:?}", elapsed);
     }
 }
+
+/// Fuzz regression (cron_expr timeouts): a field that is only `,` has no members; parsing must
+/// reject it at once instead of letting croner walk every year (seconds of CPU per parse).
+#[test]
+fn empty_field_is_rejected_fast() {
+    for e in [
+        ", 2 *  *  * * *",
+        ", * * 04 *",
+        ", 000 * * * 0",
+        ", */30 * * * *",
+        "15,0-10 , * * * *",
+        "0 0 , * *",
+        "0 0 0 , * *",
+    ] {
+        let started = Instant::now(); // clock-exempt: test runtime bound only
+        let r = CronSpec::parse(e, "");
+        assert!(matches!(r, Err(CronError::Expr { .. })), "{e:?}: {r:?}");
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "{e:?} took {:?}",
+            started.elapsed()
+        );
+    }
+}

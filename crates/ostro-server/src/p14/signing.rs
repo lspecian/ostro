@@ -439,6 +439,11 @@ fn parse_minisig(t: &str) -> Result<ParsedSig, SigError> {
             "minisig: unexpected lines after the global signature",
         ));
     }
+    // `str::lines` strips one `\r` only before `\n`; a stray `\r` left inside a comment would be
+    // eaten by the next parse of the stored text (not idempotent). Comments never contain CR.
+    if lines[..4].iter().any(|l| l.contains('\r')) {
+        return Err(malformed("minisig: carriage return inside a line"));
+    }
     let untrusted = lines[0]
         .strip_prefix(UNTRUSTED_PREFIX)
         .ok_or_else(|| malformed("minisig: untrusted comment"))?;
