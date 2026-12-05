@@ -156,6 +156,10 @@ jobs:
             zig: false
     env:
       T: ${{ matrix.target }}
+      # Disk: the gnu leg builds the workspace for test, again with failpoints (target/failpoints)
+      # and in release; full debuginfo on wasmtime-sized dependency trees is the biggest slice of
+      # target/. Line tables keep panic backtraces readable and drop the rest.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # Phase 6 DB legs (06-18, D-FX5): postgres:17 and mysql:8.4 on the linux-x86_64-gnu leg
     # only. Service containers exist only on Linux runners, so every other leg gets an empty
     # image, which skips the service. The passwords are throwaway CI values (>= 8 bytes: the
@@ -208,7 +212,10 @@ jobs:
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift \
+            /opt/az /usr/share/miniconda /usr/local/graalvm /usr/local/share/chromium \
+            /opt/microsoft /usr/lib/google-cloud-sdk /usr/local/julia* /usr/local/share/boost
+          docker image prune -af >/dev/null 2>&1 || true
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain (rust-toolchain.toml) + target
@@ -339,6 +346,9 @@ jobs:
         # --no-fail-fast: report every failing test binary in one run, not just the first
         run: cargo test --workspace --locked --no-fail-fast
       - if: matrix.name == 'linux-x86_64-gnu'
+        name: Disk use (after cargo test)
+        run: bash scripts/ci-disk.sh 'after cargo test'
+      - if: matrix.name == 'linux-x86_64-gnu'
         name: ostro-objstore S3 conformance (SeaweedFS)
         # 08-03: conformance + conditional PUT (If-None-Match / If-Match, incl. the 412-on-
         # second-create smoke) + multipart against SeaweedFS; fails loudly here if the
@@ -459,6 +469,9 @@ jobs:
           bash scripts/check-embedded-api.sh --self-test
           bash scripts/build-embedded-example.sh
       - if: matrix.name == 'linux-x86_64-gnu'
+        name: Disk use (before failpoint suites)
+        run: bash scripts/ci-disk.sh 'before failpoint suites'
+      - if: matrix.name == 'linux-x86_64-gnu'
         name: Failpoint suites
         # keep in sync with FAILPOINT_CRATES in scripts/ci-local.sh (same commands, same
         # order; ci-local's "failpoint list sync" step checks it)
@@ -492,6 +505,9 @@ jobs:
           cargo test -p ostro-server --features failpoints --test audit_journal --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test audit_log --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test p14_test_hooks --locked -- --test-threads=1
+      - if: matrix.name == 'linux-x86_64-gnu'
+        name: Disk use (after failpoint suites)
+        run: bash scripts/ci-disk.sh 'after failpoint suites'
       - if: matrix.name == 'linux-x86_64-gnu'
         name: Replication mutant matrix
         # keep in sync with check_repl_mutants in scripts/ci-local.sh (12-18): every
@@ -555,6 +571,9 @@ jobs:
           rm -rf target/campaign-smoke
           cargo test --release -p ostro-crashtest --features failpoints --test server_campaign --locked -- --ignored --nocapture campaign
           cargo test --release -p ostro-crashtest --features failpoints --test server_campaign --locked -- --ignored --nocapture report
+      - if: always() && matrix.name == 'linux-x86_64-gnu'
+        name: Disk use (end of job)
+        run: bash scripts/ci-disk.sh 'end of job'
       - if: matrix.os == 'macos-15'
         name: cargo build --release (ostro) + build-info
         run: |

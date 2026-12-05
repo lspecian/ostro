@@ -351,11 +351,18 @@ async fn worker_loss_regrants_without_failure() {
         rec.attempt_failures, 0,
         "stream loss is not an attempt failure"
     );
-    let js = jobs(&s);
-    let lost = js
-        .iter()
+    // A job's record is pushed when its runner future returns, which is after the worker's
+    // final flush completed the run: the run can be terminal before the re-granted job is
+    // recorded. Wait for that record rather than reading `js.last()` at the terminal instant.
+    let lost = jobs(&s)
+        .into_iter()
         .find(|j| j.outcome == ExecOutcome::Abandoned)
         .expect("abandoned job");
+    p7_workers::wait_for(T, "the re-granted job is recorded", || {
+        jobs(&s).iter().any(|j| j.token.n > lost.token.n)
+    })
+    .await;
+    let js = jobs(&s);
     let last = js.last().expect("jobs");
     assert!(
         last.token.n > lost.token.n,
