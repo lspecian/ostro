@@ -436,8 +436,12 @@ fn empty_field(cron: &croner::Cron) -> Option<&'static str> {
         Some("minutes")
     } else if !any(24, &|v| p.hour_match(v).unwrap_or(false)) {
         Some("hours")
+    } else if p.days.values().is_empty() && !p.days.has_modifiers() {
+        Some("day-of-month")
     } else if !(1..=12).any(|v| p.month_match(v).unwrap_or(false)) {
         Some("month")
+    } else if p.days_of_week.values().is_empty() && !p.days_of_week.has_modifiers() {
+        Some("day-of-week")
     } else if !(1..=9999).any(|y| p.year_match(y).unwrap_or(false)) {
         Some("year")
     } else {
