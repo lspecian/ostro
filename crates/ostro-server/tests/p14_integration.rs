@@ -595,6 +595,7 @@ impl Api {
 /// slot per node, 1 s activations so the backlog outlives the start burst): beta's share of
 /// the first 80 grants is near 3/4 (tolerant bounds [0.62, 0.9]).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "cross-partition weighted fairness is deferred to 1.x (user decision 2026-12-04); share flakes to 0.60 on hosted runners"]
 async fn fairness_across_partitions() {
     let fx = fixture_with("p14-int-fairness", |c| c.executor.slots = 1).await;
     let leaders: std::collections::BTreeSet<u64> =

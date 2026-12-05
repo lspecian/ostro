@@ -18,7 +18,7 @@ ostro-raft-driver = { path = "vendor/ostro-raft-driver" }
 ostro-wal = { path = "vendor/ostro-wal" }
 # stack (versions verified 2026-11-18)
 # NOTE: no wasmtime `cache` feature — it pulls zstd-sys (C); Ostro owns its AOT cache (ENG-07).
-wasmtime = { version = "=50.0.2", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "pooling-allocator", "parallel-compilation", "std", "addr2line", "demangle", "coredump"] }
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "pooling-allocator", "parallel-compilation", "std", "addr2line", "demangle", "coredump"] }
 tokio = { version = "1.54", features = ["full"] }
 tonic = { version = "0.14.9", default-features = false, features = ["codegen", "transport", "router"] }
 tonic-prost = "0.14.9"

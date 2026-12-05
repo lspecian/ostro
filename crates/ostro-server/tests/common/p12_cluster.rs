@@ -41,11 +41,27 @@ pub fn single(dir: &Path, partitions: u16) -> ServerConfig {
 
 /// A loopback port nobody listens on right now (reserved by bind-and-drop).
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
+    // Ports come from below the kernel's ephemeral range (32768+ by default): a port released
+    // by `bind(:0)` could be handed to any other `:0` bind before the server takes it
+    // (AddrInUse flakes). A per-process counter keeps tests in one binary apart; the pid
+    // offset keeps parallel test processes apart.
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const LO: u32 = 20_000;
+    const SPAN: u32 = 12_000;
+    static NEXT: AtomicU32 = AtomicU32::new(u32::MAX);
+    let _ = NEXT.compare_exchange(
+        u32::MAX,
+        (std::process::id() % 100) * 120,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
+    for _ in 0..SPAN {
+        let port = (LO + NEXT.fetch_add(1, Ordering::SeqCst) % SPAN) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free loopback port in {LO}..{}", LO + SPAN)
 }
 
 /// Write a shared CA for `cluster_id` under `dir` and return `(ca.crt, ca.key)`.
