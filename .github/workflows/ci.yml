@@ -131,9 +131,9 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    # a green leg takes about an hour; a hung test fails the job instead of holding the
-    # runner for the 6 h default (run 45109168904's aarch64 leg hung 2h50m)
-    timeout-minutes: 120
+    # the gnu leg (all extra legs) takes ~2h15 since Phase 15; a hung test still fails the job
+    # instead of holding the runner for the 6 h default (run 45109168904's aarch64 leg hung 2h50m)
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -469,8 +469,13 @@ jobs:
           bash scripts/check-embedded-api.sh --self-test
           bash scripts/build-embedded-example.sh
       - if: matrix.name == 'linux-x86_64-gnu'
-        name: Disk use (before failpoint suites)
-        run: bash scripts/ci-disk.sh 'before failpoint suites'
+        name: Drop finished test binaries + disk use (before failpoint suites)
+        # target/debug reaches ~78G after the legs above, mostly test executables nothing
+        # below reuses (the feature builds relink their own); cargo rebuilds any it needs.
+        run: |
+          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+          rm -rf target/debug/incremental
+          bash scripts/ci-disk.sh 'before failpoint suites'
       - if: matrix.name == 'linux-x86_64-gnu'
         name: Failpoint suites
         # keep in sync with FAILPOINT_CRATES in scripts/ci-local.sh (same commands, same
