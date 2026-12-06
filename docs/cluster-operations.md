@@ -135,26 +135,41 @@ command (MetaCommand 8), CAS'd on the partition's `isr_version`. The in-flight s
 
 - `--cancel` is allowed before LeaderMove.
 - At most `[cluster] max_concurrent_moves` (2) partitions move at once.
-- The preferred-leader balancer runs on the meta leader every
-  `[cluster] leader_rebalance_interval` (5 min) and moves one leadership at a time.
-  `ostro cluster rebalance` plans replica moves and leader moves now.
+- The preferred-leader balancer runs on the meta leader, with or without a replication
+  policy, whenever no reassignment is in flight. It hands partitions back to their preferred
+  replica (the first replica of the placement) once that replica is live and in the
+  published ISR, at most `max_concurrent_moves` handoffs at a time. A pass runs:
+  - about 3 s after a replica **rejoins** the ISR or the Active membership changes (the
+    *rejoin burst*, repeated every controller tick until every partition is back or its
+    preferred replica is not eligible);
+  - every `[cluster] leader_rebalance_interval` (5 min) as a fallback;
+  - at once on `ostro cluster rebalance`, which also plans replica moves.
+
+  A balance handoff that did not move is retried after 10 s. The first controller tick of a
+  new meta leader only records the ISR, so a rejoin that happened during a meta failover is
+  picked up by the next ISR change or the periodic pass. Before 2026-12 the balancer ran only
+  with a policy, one move per interval: failover leaders piled up on the survivors, and a
+  later kill of the overloaded node re-sent every effect it had in flight.
 - Unplaced (epoch-0) partitions are never touched (`AlterReplicas` at epoch 0 is invalid).
 - A removed replica keeps its data inert: offline, not fetched, never served. A re-added
   replica truncates through divergence or installs a snapshot.
 - Without a replication policy (a Phase 12 static cluster that never ran `init`), the
-  controller only evacuates draining and removed members. It never rebalances on its own.
-  Explicit `reassign` and `rebalance` still work.
+  controller only evacuates draining and removed members. It never moves replicas on its
+  own (leaders still return to their preferred replicas, see above). Explicit `reassign` and
+  `rebalance` still work.
 - Reassignment and rebalance need cluster level 2. Before finalization they answer 409
   `feature_not_enabled` (see [compat.md](compat.md)).
 
 Measured (13-19, rolling upgrade): `reassign p0 [1,2,3] → [1,2] → [1,2,3]` took 110–435 ms
 per step.
 
-**Partition-count skew (P13-F7).** A promoted cluster keeps P = 16 partitions. After the joins,
-node 1 still leads every partition until the leader balancer moves them, one per
-`leader_rebalance_interval`, so a fresh three-node cluster is leader-skewed for up to about an
-hour at the defaults. Run `ostro cluster rebalance` to start at once. With 16 partitions over
-3 nodes, the balanced spread is 6 / 5 / 5 leaders. Partition counts are fixed at creation.
+**Partition-count skew (P13-F7).** A promoted cluster keeps the partition count of its first
+node. After the joins, node 1 leads every partition until the reassignments' leader moves and
+the balancer spread them (the membership change starts a rejoin burst); `ostro cluster
+rebalance` starts at once. The server profile creates 24 partitions since 2026-12 (8 / 8 / 8
+leaders on 3 nodes; the former default 16 splits 6 / 5 / 5, so one node carries 12.5 % more
+and finishes last). Partition counts are fixed at creation: an existing data directory or
+cluster keeps its count.
 
 ## 4. Graceful handoff and controlled shutdown
 
@@ -162,6 +177,15 @@ A handoff moves partition p from leader A to B, where B is in the published ISR 
 
 1. A turns admission off for p and gives in-flight activations up to `handoff_grace` (2 s) to
    reach a flush or suspend point. Hot-waiting runs are evicted.
+   - **Effect drain** (2026-12): A waits until no effect task of p (HTTP, SQL, object) is
+     still running on A, up to `handoff_effect_drain` (30 s). Admission is off, so new effects
+     come only from an activation still leased after the grace; appends are still open, so each running effect commits its result on A and B
+     replays the recorded result instead of sending the request again. Effects still running
+     after the bound are counted in `ostro_cluster_handoff_effects_abandoned_total` and may be
+     re-sent by B. During the drain, p dispatches no activation and partition reads on A are
+     refused (retryable, as for the rest of the handoff), so a handoff under effect load takes
+     as long as its longest in-flight effect. `handoff_effect_drain = "0s"` restores the
+     previous behaviour (no wait; in-flight effects re-sent by B).
 2. A fences new submissions to p with the retryable `leader_changed`. Clients and the router
    retry it exactly like `not_leader`.
 3. A waits until B's durable log end equals its own (`handoff_catchup_timeout`, 10 s; abort
@@ -169,7 +193,15 @@ A handoff moves partition p from leader A to B, where B is in the published ISR 
 4. `ElectLeader{epoch + 1, leader: B}` goes through meta with election reason RESIGN, and A
    becomes a follower.
 
-No run is drained, cancelled or failed. Unfinished activations replay on B. On abort (B left
+No run is drained, cancelled or failed. Unfinished activations replay on B.
+
+**At-least-once boundary.** The effect drain covers graceful moves only (balancer, reassign,
+controlled shutdown and rolling restarts within `shutdown_handoff_timeout`). When a leader
+crashes, is killed or is cut off, the failover leader re-drives every effect that has no
+committed result, so a request that was in flight may reach its destination again. That is
+the inherent at-least-once contract of effects: use the idempotency key (HTTP), the
+exactly-once token row (SQL) or conditional puts (objects) for side effects that must not
+repeat ([connectors.md](connectors.md)). On abort (B left
 the ISR, timeout, no meta quorum), A turns admission back on and keeps serving. Partition reads
 are refused on A from the start of the handoff.
 
@@ -356,9 +388,11 @@ state on the node asked.
 | `[cluster] join_orphan_timeout` | `25h` | a `joining` member without contact is tombstoned after this long (≥ `[workers] join_token_ttl`) |
 | `[cluster] promote_lag` | `64` | a learner is promoted when within this many entries of the commit index |
 | `[cluster] handoff_grace` | `2s` | handoff: wait for in-flight activations |
+| `[cluster] handoff_effect_drain` | `30s` | handoff: wait for the partition's in-flight effects to commit their results before the write fence (section 4); `0s` = no wait. Set it to at least your longest effect timeout |
 | `[cluster] handoff_catchup_timeout` | `10s` | handoff: wait for the target to catch up |
-| `[cluster] shutdown_handoff_timeout` | `30s` | controlled shutdown bound |
-| `[cluster] leader_rebalance_interval` | `5m` | preferred-leader balancing period |
+| `[cluster] shutdown_handoff_timeout` | `30s` | controlled shutdown bound (includes the effect drains) |
+| `[cluster] leader_rebalance_interval` | `5m` | preferred-leader balancing fallback period; the balancer also runs about 3 s after a rejoin (section 3) |
+| `[node] partitions` | `24` (server), `16` (dev) | partition count, fixed at the first boot ([operations-sizing.md](operations-sizing.md#partitions-p)) |
 | `[cluster] max_concurrent_moves` | `2` | concurrent reassignments (≥ 1) |
 | `[cluster] meta_max_message_bytes` | `256 MiB` | MetaPeer gRPC message limit (≥ 4 MiB) |
 | `[api] unkeyed_start_placement` | `local` | `local` or `uniform` (section 5) |
@@ -377,6 +411,12 @@ state on the node asked.
 | `ostro_cluster_voters`, `ostro_cluster_learners` | meta configuration size |
 | `ostro_cluster_conf_changes_total` | meta configuration changes proposed by the reconciler |
 | `ostro_cluster_moves_total`, `ostro_cluster_reassignments_in_flight`, `ostro_cluster_reassignments_blocked` | placement controller |
+| `ostro_cluster_partition_leaders{node}` | partitions each member leads (meta leader only) |
+| `ostro_cluster_leader_balance_passes_total{reason}` | balancer passes that started handoffs (`trigger`, `periodic`, `rejoin`) |
+| `ostro_cluster_handoff_effect_drain_seconds`, `ostro_cluster_handoff_effects_abandoned_total` | handoff effect drain: wait time, effects still running at the write fence |
+| `ostro_isr_changes_total{change,source}` | applied ISR shrinks / expands (`source`: `leader` publisher, `controller` liveness shrink) |
+| `ostro_replication_commit_seconds{partition}`, `ostro_replication_local_durable_seconds{partition}` | leader: append → HW (durable on the ISR), append → local fsync |
+| `ostro_replica_fetch_seconds{outcome}`, `ostro_replica_follower_fsync_seconds` | follower: fetch round trip, fetched envelopes → durable |
 | `ostro_cluster_meta_snapshot_bytes` | meta snapshot size |
 | `ostro_cluster_prewarm_modules_total{result}` | AOT pre-warm after a restart ([upgrade-runbook.md](upgrade-runbook.md)) |
 | `ostro_route_requests_total`, `ostro_route_forward_seconds` | routing and forwarding |

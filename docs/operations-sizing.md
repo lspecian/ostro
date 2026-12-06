@@ -14,20 +14,27 @@ jobs) are in [operations.md](operations.md), cluster membership in
 
 ## Partitions (P)
 
-Each node's data is split into `P` partitions (`[node] partitions`, default **16**), each with
-its own write-ahead log, state store and single writer. `P` is fixed when the node (or cluster)
-first starts and cannot change afterwards.
+Each node's data is split into `P` partitions (`[node] partitions`, default **24** in the
+server profile and the Helm chart, **16** in the dev profile), each with its own write-ahead
+log, state store and single writer. `P` is fixed when the node (or cluster) first starts and
+cannot change afterwards: changing the default does not affect an existing data directory or
+cluster.
 
 - A partition is the unit of leadership and of failover in a cluster: a node leads some
-  partitions and replicates others ([replication.md](replication.md)). With 3 nodes and `P = 16`
-  the nodes lead 5 or 6 partitions each.
+  partitions and replicates others ([replication.md](replication.md)). Pick `P` divisible by
+  the voter count. With 3 nodes and `P = 24` each node leads 8; the former default 16 splits
+  6 / 5 / 5, so one node carries 12.5 % more work and finishes last. 24 divides evenly over
+  1, 2, 3, 4, 6 and 8 voters (5 voters: 5 / 5 / 5 / 5 / 4).
 - More partitions spread leadership and write load more evenly across nodes; each partition
   costs a WAL, a state store, file descriptors and a share of the snapshot and backup work.
 - Tenant quotas are split across nodes by the partitions each one leads
   ([tenancy-and-auth.md](tenancy-and-auth.md#cluster-wide-quotas-the-per-node-leadership-share)):
   a larger `P` makes that split finer.
 
-The default of 16 suits a single node and clusters of up to five nodes.
+Each partition owns a fjall state database with its own block cache (16 MiB), memtables and
+worker thread, so memory and open files grow linearly with `P`. 24 costs half again what 16
+did; 48 (also evenly divisible) would cost three times as much, which is why the default stops
+at 24. The default suits a single node and clusters of up to eight nodes.
 
 ## Executor slots (`[executor]`)
 

@@ -7,7 +7,8 @@
 //! |---|---|---|
 //! | `ostro_partition_apply_lag` | `partition` | HW − applied offset (records not yet applied) |
 //! | `ostro_partition_hw_lag` | `partition`, `replica` | leader HW − replica HW (RF=1: one replica, the node itself, lag 0) |
-//! | `ostro_isr_size` | `partition` | in-sync replicas (RF=1: 1) |
+//! | `ostro_isr_size` | `partition` | published in-sync replicas (meta's assignment; RF=1: 1) |
+//! | `ostro_partition_leaders` | — | partitions this node leads (meta's assignment) |
 //! | `ostro_wal_log_start` | `partition` | first retained WAL offset |
 //! | `ostro_wal_log_end` | `partition` | WAL log end offset (exclusive) |
 //! | `ostro_raft_term` | — | metadata Raft term |
@@ -53,6 +54,21 @@ pub fn spawn(ctx: &ServiceCtx) -> Option<JoinHandle<()>> {
 /// Sample every gauge once (public for tests and tooling).
 pub fn poll_once(ctx: &ServiceCtx) {
     let node_label = ctx.config.node.node_id.to_string();
+    // Published assignment: ISR size per partition and this node's leader count (HA fix
+    // 2026-12: before, `ostro_isr_size` was the RF=1 constant 1 on every node).
+    let me = ctx.meta.node_id();
+    let (isr_sizes, led) = ctx.meta.view().read(|s| {
+        let mut sizes = std::collections::BTreeMap::new();
+        let mut led = 0usize;
+        for a in s.partitions() {
+            sizes.insert(a.value.partition, a.value.isr.len());
+            if a.value.leader == me {
+                led += 1;
+            }
+        }
+        (sizes, led)
+    });
+    metrics::gauge!("ostro_partition_leaders").set(led as f64);
     for slot in ctx.node.slots() {
         let PartitionSlot::Ready(h) = slot else {
             continue;
@@ -70,7 +86,9 @@ pub fn poll_once(ctx: &ServiceCtx) {
             "replica" => node_label.clone()
         )
         .set(0.0);
-        metrics::gauge!("ostro_isr_size", "partition" => p.clone()).set(1.0);
+        // RF=1 (no published assignment yet, or a single node): the node itself.
+        let isr = isr_sizes.get(&h.partition().0).copied().unwrap_or(1).max(1);
+        metrics::gauge!("ostro_isr_size", "partition" => p.clone()).set(isr as f64);
         metrics::gauge!("ostro_wal_log_start", "partition" => p.clone())
             .set(log.log_start().0 as f64);
         metrics::gauge!("ostro_wal_log_end", "partition" => p).set(log.log_end().0 as f64);
@@ -94,7 +112,11 @@ fn describe() {
     );
     metrics::describe_gauge!(
         "ostro_isr_size",
-        "In-sync replicas per partition (RF=1: 1)."
+        "Published in-sync replicas per partition (RF=1: 1)."
+    );
+    metrics::describe_gauge!(
+        "ostro_partition_leaders",
+        "Partitions this node leads in the published assignment."
     );
     metrics::describe_gauge!(
         "ostro_wal_log_start",

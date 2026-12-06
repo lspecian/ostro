@@ -49,8 +49,10 @@ server:
   replicas: 3
   # -- [cluster] cluster_id (default: the full name). Bound into every node at first boot.
   clusterId: ""
-  # -- [node] partitions (fixed at first boot).
-  partitions: 16
+  # -- [node] partitions (fixed at first boot; changing it later has no effect on an existing
+  # cluster). 24 divides evenly over 1, 2, 3, 4, 6 and 8 voters: 3 replicas lead 8/8/8
+  # (16 split 6/5/5). Keep it divisible by server.replicas.
+  partitions: 24
   ports:
     # -- Client listener: REST + gRPC + UI + /metrics + /healthz + /readyz, worker joins.
     client: 7700

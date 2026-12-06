@@ -22,6 +22,12 @@
 //!    `fetch::before_durable`), and adopts the leader's HW (`set_follower_hw`, capped at the
 //!    local durable end by the log).
 //!
+//! Metrics (HA fix 2026-12): `ostro_replica_fetch_seconds{outcome}` (the `Fetch` RPC round
+//! trip; `outcome` = `data` when envelopes came back, `empty` for a long poll that ended
+//! without data, `error`) and `ostro_replica_follower_fsync_seconds` (append of the fetched
+//! envelopes until they are durable here). With the leader's
+//! `ostro_replication_commit_seconds` they separate a slow follower from a slow leader.
+//!
 //! v1 fetches again only after the previous batch is durable (D-P12-23), so `fetch_offset ==
 //! durable_leo` on every request. The `repl::mutant::count_nondurable_leo` failpoint (the
 //! follower half; the tracker half is 12-04's) reports `durable_leo = LEO` and does not wait.
@@ -52,6 +58,11 @@ use crate::fetch::{
 use crate::install::{InstallCtx, install_from_leader};
 use crate::liveness::SuspectSink;
 use crate::transport::ClusterTransport;
+
+/// Histogram: `Fetch` RPC round trip, label `outcome` (`data`, `empty`, `error`).
+pub const FETCH_SECONDS: &str = "ostro_replica_fetch_seconds";
+/// Histogram: follower append of fetched envelopes until durable.
+pub const FOLLOWER_FSYNC_SECONDS: &str = "ostro_replica_follower_fsync_seconds";
 
 /// Follower fetch tuning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,9 +374,22 @@ impl Fetcher {
         let mut client = self.client(slot)?;
         let mut req = tonic::Request::new(self.request());
         req.set_timeout(self.cfg.max_wait + self.cfg.read_timeout + Duration::from_secs(1));
+        let sent = std::time::Instant::now(); // clock-exempt: metric sample (fetch round trip), never logic.
         let mut resp = match client.fetch(req).await {
-            Ok(r) => r.into_inner(),
+            Ok(r) => {
+                let r = r.into_inner();
+                let outcome = if r.envelopes.is_empty() {
+                    "empty"
+                } else {
+                    "data"
+                };
+                metrics::histogram!(FETCH_SECONDS, "outcome" => outcome)
+                    .record(sent.elapsed().as_secs_f64());
+                r
+            }
             Err(s) => {
+                metrics::histogram!(FETCH_SECONDS, "outcome" => "error")
+                    .record(sent.elapsed().as_secs_f64());
                 self.stats.transport_errors.fetch_add(1, Ordering::Relaxed);
                 if is_connection_failure(&s) {
                     self.stats.suspects.fetch_add(1, Ordering::Relaxed);
@@ -501,6 +525,7 @@ impl Fetcher {
         #[cfg(feature = "failpoints")]
         fail::fail_point!("fetch::before_append");
         let count: u64 = batches.iter().map(|b| b.envelopes.len() as u64).sum();
+        let appended = std::time::Instant::now(); // clock-exempt: metric sample (follower fsync), never logic.
         let new_leo = self
             .log
             .append_replica(batches)
@@ -518,6 +543,8 @@ impl Fetcher {
         tokio::select! {
             r = durable.wait_for(|d| *d >= new_leo) => {
                 r.map_err(|_| RoundError::Log("durable watch closed".into()))?;
+                metrics::histogram!(FOLLOWER_FSYNC_SECONDS)
+                    .record(appended.elapsed().as_secs_f64());
             }
             r = health.wait_for(|h| !matches!(h, ostro_log::LogHealth::Healthy)) => {
                 let _ = r;

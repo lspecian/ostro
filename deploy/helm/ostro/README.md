@@ -102,7 +102,7 @@ the old key.
 | `securityContext` | read-only root FS, drop ALL, no privilege escalation | |
 | `server.replicas` | `3` | 1, 3 or 5 voters (static; see "Upgrades") |
 | `server.clusterId` | fullname | `[cluster] cluster_id` |
-| `server.partitions` | `16` | `[node] partitions` (fixed at first boot) |
+| `server.partitions` | `24` | `[node] partitions` (fixed at first boot; divisible by 1, 2, 3, 4, 6, 8 voters) |
 | `server.ports.client` / `.cluster` / `.replication` | `7700` / `7701` / `7702` | client listener; cluster listener (MetaPeer, Replication, worker protocol, mTLS); `[cluster] replication_listen` (0 = off) |
 | `server.logLevel` | `info` | `[log] level` (JSON format) |
 | `server.maxConnections` | `0` | `[api] max_connections` (0 = half the soft open-file limit, 64..16384); see "Open files" |

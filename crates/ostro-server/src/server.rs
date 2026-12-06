@@ -700,6 +700,12 @@ async fn start_inner(
         local_cp: Arc::clone(&control),
         level_max,
         clock: Arc::clone(&clock),
+        effects_in_flight: Some({
+            let bridge = Arc::downgrade(bridge.bridge());
+            Arc::new(move |p: ostro_types::PartitionId| {
+                bridge.upgrade().map_or(0, |b| b.inflight_partition(p.0))
+            })
+        }),
     });
     let routed = p13::wrap_control_plane(&p13_ctx, Arc::clone(&control));
     inbound.install(&p13_ctx);

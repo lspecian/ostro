@@ -265,6 +265,13 @@ impl Bridge {
         self.shared.registry.len()
     }
 
+    /// Live effect tasks of `partition` (not cancelled): the graceful leader handoff waits
+    /// for 0 before it freezes appends, so a running effect commits its completion on this
+    /// leader instead of being re-sent by the next one (HA fix 2026-12).
+    pub fn inflight_partition(&self, partition: u16) -> usize {
+        self.shared.registry.len_partition(partition)
+    }
+
     /// Stops accepting starts, waits up to `grace` for the live tasks to finish, then cancels
     /// the rest and waits (briefly) for them to exit.
     pub async fn shutdown(&self, grace: Duration) {

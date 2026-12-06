@@ -321,7 +321,7 @@ async fn explicit_reassign_and_cancel() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn balancer_moves_one_preferred_leader_per_pass() {
+async fn balancer_moves_up_to_max_concurrent_preferred_leaders_per_pass() {
     // A balanced RF-2 placement over four members (2 replicas and 1 preferred leader each),
     // so the planner has nothing to do; no partition is led by its preferred replica. p3's
     // preferred replica 14 lags (never in the ISR), so p3 is never a candidate.
@@ -333,41 +333,29 @@ async fn balancer_moves_one_preferred_leader_per_pass() {
     ];
     let mut bed = Bed::new(&[11, 12, 13, 14], placed, Some(2), None).await;
     bed.lagging.lock().unwrap().insert(14);
-    // Not due without a policy and without a trigger.
+    // Not due without a trigger, a rejoin or the periodic interval (the first tick as meta
+    // leader only records the ISR).
     for _ in 0..3 {
         let r = bed.round(false).await;
         assert!(r.iter().all(|r| r.actions.is_empty()), "{r:?}");
     }
-    let balance_moves =
-        |r: &[ostro_cluster::placement::controller::TickReport]| -> Vec<(u16, u64)> {
-            r.iter()
-                .flat_map(|r| r.actions.iter())
-                .filter_map(|a| match a {
-                    Action::HandOff {
-                        partition,
-                        to,
-                        balance: true,
-                    } => Some((*partition, *to)),
-                    _ => None,
-                })
-                .collect()
-        };
     let mut moved = Vec::new();
-    for _ in 0..3 {
-        // A forced pass (rebalance trigger): exactly one handoff per pass.
-        let r = bed.round(true).await;
-        assert_eq!(alter_replicas_in(&r), 0, "balanced: no replica move {r:?}");
-        let m = balance_moves(&r);
-        assert_eq!(m.len(), 1, "one move per pass: {r:?}");
-        let (p, to) = m[0];
-        moved.extend(m);
-        // Wait until the handoff applied before the next pass (the balancer never starts a
-        // second handoff for a partition whose handoff is still running).
-        bed.drive_until("the balancer's handoff applied", |parts| {
-            parts[usize::from(p)].leader == to
-        })
+    // A forced pass (rebalance trigger): up to max_concurrent_moves (2) handoffs at once.
+    let r = bed.round(true).await;
+    assert_eq!(alter_replicas_in(&r), 0, "balanced: no replica move {r:?}");
+    let m = balance_moves(&r);
+    assert_eq!(m, vec![(0, 11), (1, 12)], "two moves in one pass: {r:?}");
+    moved.extend(m);
+    bed.drive_until("the balancer's handoffs applied", |parts| {
+        parts[0].leader == 11 && parts[1].leader == 12
+    })
+    .await;
+    let r = bed.round(true).await;
+    let m = balance_moves(&r);
+    assert_eq!(m, vec![(2, 13)], "{r:?}");
+    moved.extend(m);
+    bed.drive_until("the last handoff applied", |parts| parts[2].leader == 13)
         .await;
-    }
     moved.sort_unstable();
     assert_eq!(
         moved,
@@ -379,6 +367,68 @@ async fn balancer_moves_one_preferred_leader_per_pass() {
     for a in bed.partitions().await.iter().take(3) {
         assert_eq!(a.leader, a.replicas[0], "{a:?}");
     }
+    bed.stop().await;
+}
+
+fn balance_moves(r: &[ostro_cluster::placement::controller::TickReport]) -> Vec<(u16, u64)> {
+    r.iter()
+        .flat_map(|r| r.actions.iter())
+        .filter_map(|a| match a {
+            Action::HandOff {
+                partition,
+                to,
+                balance: true,
+            } => Some((*partition, *to)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// HA fix (2026-12): a static cluster (no policy) whose node 13 was down: its partitions
+/// failed over to 11 and 12. Once 13 rejoins the ISR, the balancer hands the leaders back
+/// promptly (after the settle delay, not the 5 min interval), at most `max_concurrent_moves`
+/// at a time, and never touches the replicas.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejoin_rebalances_leaders_promptly_without_policy() {
+    let placed = vec![
+        assignment(0, 11, &[11, 12, 13], &[11, 12, 13], 2),
+        assignment(1, 12, &[12, 13, 11], &[11, 12, 13], 2),
+        assignment(2, 11, &[13, 11, 12], &[11, 12, 13], 2),
+        assignment(3, 12, &[13, 12, 11], &[11, 12, 13], 2),
+    ];
+    let mut bed = Bed::new(&[11, 12, 13], placed.clone(), Some(2), None).await;
+    // 13 is down: the fake partition layer drops it from every ISR.
+    bed.down.lock().unwrap().insert(13);
+    bed.drive_until("13 out of every ISR", |parts| {
+        parts.iter().all(|a| !a.isr.contains(&13))
+    })
+    .await;
+    for _ in 0..4 {
+        let r = bed.round(false).await;
+        assert!(balance_moves(&r).is_empty(), "13 is not live: {r:?}");
+    }
+    // 13 is back: the ISR expands, then the burst moves p2 and p3 back to 13.
+    bed.down.lock().unwrap().remove(&13);
+    let start = ostro_partition::Clock::now_ms(bed.clock.as_ref());
+    let mut max_per_round = 0usize;
+    let log = bed
+        .drive_until("leaders back on their preferred replicas", |parts| {
+            parts.iter().all(|a| a.leader == a.replicas[0])
+        })
+        .await;
+    for r in log.chunks(1) {
+        max_per_round = max_per_round.max(balance_moves(r).len());
+    }
+    let took = ostro_partition::Clock::now_ms(bed.clock.as_ref()) - start;
+    assert!(
+        took < 60_000,
+        "rebalanced after {took} ms of controller time (interval is 300 s)"
+    );
+    assert!(max_per_round <= 2, "max_concurrent_moves bounds a pass");
+    for (a, b) in bed.partitions().await.iter().zip(&placed) {
+        assert_eq!(a.replicas, b.replicas, "replicas untouched");
+    }
+    assert!(bed.stalled.is_empty(), "writes stalled: {:?}", bed.stalled);
     bed.stop().await;
 }
 

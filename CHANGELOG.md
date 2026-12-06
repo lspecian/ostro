@@ -34,6 +34,21 @@
   (REST default false, proto field 6): a dead member with the same advertised address is replaced;
   a live twin is refused. Storage format v0.1 and WIT `ostro:runtime@0.1.0` unchanged.
 
+### HA behaviour (3-node clusters)
+- The preferred-leader balancer now runs on static clusters too and hands leaders back about
+  3 s after a replica rejoins the ISR (or the membership changes), up to
+  `[cluster] max_concurrent_moves` at a time; `leader_rebalance_interval` stays as the fallback.
+  Before, failover leaders piled up on the survivors.
+- Graceful handoffs wait for the partition's in-flight effects to commit their results before
+  freezing appends (`[cluster] handoff_effect_drain`, default 30 s), so the new leader no longer
+  re-sends them. A crash or failover still re-drives in-flight effects (at-least-once).
+- `ostro server` creates 24 partitions by default (was 16; Helm `server.partitions` too): 8/8/8
+  leaders on 3 nodes. Existing data directories and clusters keep their count.
+- Replication metrics: `ostro_replication_commit_seconds`, `ostro_replication_local_durable_seconds`,
+  `ostro_replica_fetch_seconds`, `ostro_replica_follower_fsync_seconds`, `ostro_isr_changes_total`,
+  `ostro_partition_leaders`, `ostro_cluster_partition_leaders`, handoff drain metrics;
+  `ostro_isr_size` now reports the published ISR ([docs/metrics.md](docs/metrics.md)).
+
 ## 1.0.0-rc.1 (release candidate, local tag; not published)
 
 First 1.0 release candidate. Everything that can be proven on a developer machine and on

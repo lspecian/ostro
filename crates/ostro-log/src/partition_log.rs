@@ -60,6 +60,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore, watch};
 use tracing::{error, info, warn};
 
 use crate::barrier::TrimPermit;
+use crate::commit_timer::CommitTimer;
 use crate::cut::HwVector;
 use crate::epoch_cache::EpochCache;
 use crate::error::LogError;
@@ -183,6 +184,8 @@ pub(crate) struct ReplicaCore {
     clock: Arc<dyn LogClock>,
     lag_max_ms: u64,
     state: std::sync::Mutex<ReplicaState>,
+    /// Leader commit-path latency samples (metrics only, HA fix 2026-12).
+    timer: CommitTimer,
 }
 
 impl ReplicaCore {
@@ -212,6 +215,7 @@ impl ReplicaCore {
         }
         match st.mode {
             Mode::Leader { .. } => {
+                self.timer.on_durable(d);
                 if let Some(t) = st.tracker.as_mut() {
                     t.on_local_durable(d);
                 }
@@ -245,11 +249,13 @@ impl ReplicaCore {
     fn publish(&self, hw: Offset) {
         self.hw_vector.publish_hw(self.pid, hw);
         self.hw_publishes.fetch_add(1, Ordering::Relaxed);
+        self.timer.on_hw(hw);
     }
 
     /// After a suffix truncation to `new`: lower the durable end and the HW, and restart the
     /// leader's own progress at `new` (the tracker never lowers it by itself).
     fn on_truncated(&self, new: Offset) {
+        self.timer.clear();
         let mut st = self.lock();
         if st.durable_end > new {
             st.durable_end = new;
@@ -269,6 +275,7 @@ impl ReplicaCore {
 
     /// After [`reset_to`](ReplicatedLog::reset_to): durable end = HW = `start`.
     fn on_reset(&self, start: Offset) {
+        self.timer.clear();
         let mut st = self.lock();
         st.durable_end = start;
         st.leader_hw = start;
@@ -373,6 +380,7 @@ impl PartitionLog {
                 min_insync: 1,
                 leader_hw: Offset::ZERO,
             }),
+            timer: CommitTimer::new(pid),
         });
         Self {
             pid,
@@ -916,7 +924,12 @@ impl ReplicatedLog for PartitionLog {
             last.as_i64(),
             count,
         );
-        self.enqueue(rec, permit, (base, last)).await?;
+        // Sampled before the enqueue: the WAL callback may close it before `enqueue` returns.
+        self.core.timer.appended(last.next());
+        if let Err(e) = self.enqueue(rec, permit, (base, last)).await {
+            self.core.timer.cancel(last.next());
+            return Err(e);
+        }
         // Only now, with the record enqueued, does the sequencer advance.
         if epoch > seq.current_epoch {
             seq.current_epoch = epoch;
@@ -1248,6 +1261,7 @@ impl ReplicatedLog for PartitionLog {
         st.isr = IsrState::new(set.isr, set.isr_version);
         st.min_insync = usize::from(set.min_insync.max(1));
         st.mode = Mode::Leader { epoch };
+        self.core.timer.clear();
         self.status.set_role(Role::Leader { epoch });
         // ISR {self}: the HW rises to the durable LEO at once.
         self.core.republish(&mut st);
@@ -1288,6 +1302,7 @@ impl ReplicatedLog for PartitionLog {
         st.tracker = None;
         st.leader_hw = st.leader_hw.max(self.hw_now());
         st.mode = Mode::Follower { epoch, leader };
+        self.core.timer.clear();
         self.status.set_role(Role::Follower { epoch });
         Ok(())
     }

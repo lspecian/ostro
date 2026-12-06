@@ -142,6 +142,17 @@ impl EffectRegistry {
         map.len()
     }
 
+    /// Live (not cancelled) entries of `partition`: effects whose task may still send or
+    /// submit a completion there (the graceful handoff's effect drain waits for 0).
+    pub fn len_partition(&self, partition: u16) -> usize {
+        let lo = (partition, String::new(), 0);
+        let map = self.lock();
+        map.range(lo..)
+            .take_while(|((p, _, _), _)| *p == partition)
+            .filter(|(_, e)| !e.cancel.is_cancelled())
+            .count()
+    }
+
     /// Number of live entries.
     pub fn len(&self) -> usize {
         self.lock().len()
@@ -195,8 +206,16 @@ mod tests {
         assert!(r.get(1, "r", 2).unwrap().cancel.is_cancelled());
         assert!(!r.get(1, "r2", 1).unwrap().cancel.is_cancelled());
         assert!(!r.get(2, "r", 1).unwrap().cancel.is_cancelled());
+        assert_eq!(
+            r.len_partition(1),
+            2,
+            "r2/1 and q/9 are live on partition 1"
+        );
+        assert_eq!(r.len_partition(2), 1);
+        assert_eq!(r.len_partition(3), 0);
         assert!(r.cancel(1, "q", 9));
         assert!(!r.cancel(1, "q", 10));
+        assert_eq!(r.len_partition(1), 1);
         assert_eq!(r.cancel_all(), 5);
     }
 }

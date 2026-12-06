@@ -513,6 +513,14 @@ impl Controller {
         match &rec.result {
             Ok(MetaResult::Ok { version }) => {
                 tracing::info!(partition = p, version, cmd = %key, "controller proposal applied");
+                if matches!(rec.cmd, MetaCommand::AlterIsr { .. }) {
+                    metrics::counter!(
+                        crate::isr_publisher::ISR_CHANGES_TOTAL,
+                        "change" => "shrink",
+                        "source" => "controller"
+                    )
+                    .increment(1);
+                }
             }
             Ok(MetaResult::StaleVersion { current }) => {
                 tracing::debug!(partition = p, current, cmd = %key, "controller proposal stale; re-reading");

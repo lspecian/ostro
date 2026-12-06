@@ -208,6 +208,7 @@ fn cfg(catchup_ms: u64) -> HandoffConfig {
     HandoffConfig {
         grace: Duration::from_millis(50),
         catchup_timeout: Duration::from_millis(catchup_ms),
+        effect_drain: Duration::from_millis(1_000),
     }
 }
 
@@ -236,6 +237,98 @@ fn aborted(o: &HandoffOutcome) -> &str {
 }
 
 // ------------------------------------------------------------------ executor
+
+/// HA fix (2026-12): the in-flight effects of the partition complete (their completions
+/// commit on this leader) before appends freeze, so the new leader never re-sends them.
+#[tokio::test]
+async fn effect_drain_waits_for_in_flight_effects_before_the_freeze() {
+    let control = Arc::new(Control::default());
+    let meta = Meta::new(ME, 5, &[1, 2, 3]);
+    let log = Log::new(40, &[(2, 40)]);
+    let inflight = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+    let seen = Arc::clone(&inflight);
+    let ctl = Arc::clone(&control);
+    let ex = executor(&control, &meta, &log, 2_000).with_effects_in_flight(Arc::new(
+        move |p: PartitionId| {
+            assert_eq!(p, P);
+            let n = seen.load(std::sync::atomic::Ordering::SeqCst);
+            lock(&ctl.events).push(format!("effects {n}"));
+            n
+        },
+    ));
+    let done = Arc::clone(&inflight);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        done.store(1, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        done.store(0, std::sync::atomic::Ordering::SeqCst);
+    });
+    let t = std::time::Instant::now();
+    let out = ex.execute(P, 2, Epoch(5)).await.expect("handoff");
+    assert!(matches!(out, HandoffOutcome::Moved { .. }), "{out:?}");
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
+    let ev = control.events();
+    let freeze = ev.iter().position(|e| e == "freeze").expect("froze");
+    let last_count = ev[..freeze]
+        .iter()
+        .rev()
+        .find(|e| e.starts_with("effects "))
+        .expect("counted before the freeze");
+    assert_eq!(last_count, "effects 0", "froze only once drained: {ev:?}");
+    assert!(
+        ev[freeze..].iter().all(|e| !e.starts_with("effects ")),
+        "no drain after the freeze: {ev:?}"
+    );
+}
+
+/// The drain is bounded: an effect that outlives `handoff_effect_drain` does not block the
+/// handoff (it follows the at-least-once path).
+#[tokio::test]
+async fn effect_drain_is_bounded() {
+    let control = Arc::new(Control::default());
+    let meta = Meta::new(ME, 5, &[1, 2, 3]);
+    let log = Log::new(40, &[(2, 40)]);
+    let ex = executor(&control, &meta, &log, 2_000)
+        .with_effects_in_flight(Arc::new(|_p: PartitionId| 3));
+    let t = std::time::Instant::now();
+    let out = ex.execute(P, 2, Epoch(5)).await.expect("handoff");
+    assert!(matches!(out, HandoffOutcome::Moved { .. }), "{out:?}");
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(1_000) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert_eq!(
+        control.events(),
+        ["prepare p3 grace 50ms", "freeze", "complete"]
+    );
+}
+
+/// The assignment moving during the drain aborts the handoff (admission back on, no
+/// election proposed).
+#[tokio::test]
+async fn effect_drain_aborts_when_the_assignment_moves() {
+    let control = Arc::new(Control::default());
+    let meta = Meta::new(ME, 5, &[1, 2, 3]);
+    let log = Log::new(40, &[(2, 40)]);
+    let ex = executor(&control, &meta, &log, 2_000)
+        .with_effects_in_flight(Arc::new(|_p: PartitionId| 1));
+    let m = Arc::clone(&meta);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut a = lock(&m.a);
+        a.leader = 3;
+        a.epoch = 6;
+    });
+    let out = ex.execute(P, 2, Epoch(5)).await.expect("handoff");
+    assert!(aborted(&out).contains("assignment moved"), "{out:?}");
+    assert_eq!(control.events(), ["prepare p3 grace 50ms", "abort"]);
+    assert!(lock(&meta.proposals).is_empty());
+}
 
 #[tokio::test]
 async fn success_path_quiesces_freezes_elects_and_completes() {

@@ -91,7 +91,8 @@ other executor code maps to `other`.
 |---|---|---|---|---|---|---|
 | `ostro_partition_apply_lag` | G | `partition` | records | High watermark minus the applied offset: committed records not yet applied. | `ostro-server` `services/metrics_poll.rs` | 08-16 |
 | `ostro_partition_hw_lag` | G | `partition`, `replica` (node id) | records | The leader's HW minus the replica's HW. With RF=1 the only replica is the node itself, so this is always 0. | `metrics_poll.rs` | 08-16 |
-| `ostro_isr_size` | G | `partition` | replicas | In-sync replicas. RF=1: 1. | `metrics_poll.rs` | 08-16 |
+| `ostro_isr_size` | G | `partition` | replicas | Published in-sync replicas (the meta assignment's ISR). RF=1: 1. Before 2026-12 this was the constant 1 on every node. | `metrics_poll.rs` | 08-16 / HA fix |
+| `ostro_partition_leaders` | G | — | partitions | Partitions this node leads in the published assignment. Sum over nodes = P; compare nodes to spot a leader pile-up. | `metrics_poll.rs` | HA fix 2026-12 |
 | `ostro_wal_log_start` | G | `partition` | offset | First retained WAL offset. Set by the poller and by each retention trim. | `metrics_poll.rs`, `ostro-partition` `leader/retention.rs` | 08-16 / 08 |
 | `ostro_wal_log_end` | G | `partition` | offset | WAL log end offset (exclusive). | `metrics_poll.rs` | 08-16 |
 | `ostro_apply_batches_total` | C | `partition` | batches | Apply batches committed. | `ostro-partition` `machine.rs` | 02 |
@@ -103,6 +104,26 @@ other executor code maps to `other`.
 | `ostro_shuffler_batches_total` | C | `src`, `target` (partition ids) | batches | Outbox batches shipped between partitions. | `leader/shuffler.rs` | 02 |
 | `ostro_shuffler_retries_total` | C | — | retries | Shuffler delivery retries. | `leader/shuffler.rs` | 02 |
 | `ostro_outbox_rows` | G | `partition` | rows | Outbox rows awaiting delivery. | `leader/shuffler.rs` | 02 |
+
+## Replication commit path (HA fix 2026-12)
+
+Recorded where the event happens (not polled). They separate a slow follower from a slow
+leader disk or CPU throttling: if `commit` grows while `local_durable` stays flat, the HW is
+waiting on a follower; compare the followers' `ostro_replica_follower_fsync_seconds` (their
+disk) and `ostro_replica_fetch_seconds{outcome="data"}` (the round trip). If
+`local_durable` grows too, the leader itself is slow.
+
+| Series | Type | Labels | Unit | Meaning | Source | Plan |
+|---|---|---|---|---|---|---|
+| `ostro_replication_commit_seconds` | H | `partition` | s | Leader: a batch's append until the high watermark passes it (durable on every ISR member). With RF=1 it follows the local fsync. | `ostro-log` `commit_timer.rs` | HA fix |
+| `ostro_replication_local_durable_seconds` | H | `partition` | s | Leader: a batch's append until its local fsync. | `commit_timer.rs` | HA fix |
+| `ostro_replica_fetch_seconds` | H | `outcome` (`data`, `empty`, `error`) | s | Follower: `Fetch` RPC round trip. `empty` is a long poll that ended without data (bounded by `fetch_max_wait`). | `ostro-cluster` `fetcher.rs` | HA fix |
+| `ostro_replica_follower_fsync_seconds` | H | — | s | Follower: append of fetched envelopes until they are durable. The next fetch reports them to the leader. | `fetcher.rs` | HA fix |
+| `ostro_isr_changes_total` | C | `change` (`shrink`, `expand`), `source` (`leader`, `controller`) | changes | Applied ISR changes: the leader's measured shrink / expand, or the controller's liveness shrink. | `isr_publisher.rs`, `controller.rs` | HA fix |
+| `ostro_cluster_partition_leaders` | G | `node` | partitions | Partitions each member leads in the published assignment, exported by the meta leader only (zeroed when it stops leading meta). | `placement/controller.rs` | HA fix |
+| `ostro_cluster_leader_balance_passes_total` | C | `reason` (`trigger`, `periodic`, `rejoin`) | passes | Leader-balancer passes that started at least one handoff. | `placement/controller.rs` | HA fix |
+| `ostro_cluster_handoff_effect_drain_seconds` | H | — | s | Graceful handoff: wait for the partition's in-flight effects before the write fence (only recorded when effects were in flight). | `ostro-cluster` `handoff.rs` | HA fix |
+| `ostro_cluster_handoff_effects_abandoned_total` | C | — | effects | Effects still in flight when `handoff_effect_drain` ran out; the new leader may re-send them. | `handoff.rs` | HA fix |
 
 ## Metadata Raft (polled every 5 s)
 

@@ -301,6 +301,9 @@ pub struct P13Init {
     pub local_cp: Arc<ServerControlPlane>,
     pub level_max: u32,
     pub clock: Arc<dyn Clock>,
+    /// Live effect tasks per partition (the bridge registry): the graceful handoff drains
+    /// them before freezing appends (`[cluster] handoff_effect_drain`, HA fix 2026-12).
+    pub effects_in_flight: Option<ostro_cluster::handoff::EffectsInFlight>,
 }
 
 impl P13Ctx {
@@ -315,15 +318,20 @@ impl P13Ctx {
                 .and_then(|n| n.handle(p))
                 .map(|h| Arc::clone(h.log()))
         });
-        let handoff = Arc::new(LocalHandoff::new(
+        let mut local = LocalHandoff::new(
             Arc::new(NodeHandoff(weak.clone())),
             Arc::clone(&i.meta),
             logs,
             HandoffConfig {
                 grace: c.handoff_grace.get(),
                 catchup_timeout: c.handoff_catchup_timeout.get(),
+                effect_drain: c.handoff_effect_drain.get(),
             },
-        ));
+        );
+        if let Some(effects) = i.effects_in_flight.clone() {
+            local = local.with_effects_in_flight(effects);
+        }
+        let handoff = Arc::new(local);
         let handoff_client: Arc<dyn HandoffClient> = Arc::new(NodeOpsHandoffClient::new(
             Arc::clone(i.cluster.transport()),
             Arc::clone(&handoff),

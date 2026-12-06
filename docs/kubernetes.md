@@ -71,7 +71,7 @@ choices:
 | Value | Default | Choose |
 |---|---|---|
 | `server.replicas` | `3` | 1 (no HA), 3 or 5 voters |
-| `server.partitions` | `16` | the partition count `P` ([operations-sizing.md](operations-sizing.md#partitions-p)) |
+| `server.partitions` | `24` | the partition count `P` ([operations-sizing.md](operations-sizing.md#partitions-p)) |
 | `server.resources`, `server.storage.size` | 1 CPU / 2 GiB request, 8 GiB limit; 20 GiB | per [operations-sizing.md](operations-sizing.md) |
 | `server.apiTls.mode` | `self-signed` | `files` with `server.apiTls.existingSecret` (for example from cert-manager) for clients and KEDA; `off` only behind a mesh |
 | `server.ui.enabled` | `false` | serve `/ui` (token sign-in) |

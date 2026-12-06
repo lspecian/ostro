@@ -16,6 +16,7 @@
 //! - [`mutants`]: the permanent `repl::mutant::*` failpoint names (D-P12-19).
 
 pub mod barrier;
+pub mod commit_timer;
 pub mod cut;
 pub mod epoch_cache;
 pub mod error;

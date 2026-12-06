@@ -11,6 +11,17 @@
 //!    ([`HandoffError::TargetNotInIsr`]).
 //! 2. `prepare_handoff(p, handoff_grace)`: admission off, hot waits evicted, in-flight
 //!    activations get up to the grace to reach a flush/suspend point (none is cancelled).
+//!    - **Effect drain** (HA fix 2026-12): with an effects source attached
+//!      ([`LocalHandoff::with_effects_in_flight`], the server's bridge), wait until no effect
+//!      task of `p` is live on this node, bounded by `handoff_effect_drain`. Admission is
+//!      already off, so only an activation still leased after the grace can start a new
+//!      effect (the count is re-read until it reaches 0 or the bound passes); appends
+//!      are still open, so each running effect commits its `CompleteEffect` here and the new
+//!      leader replays the recorded result instead of re-sending the request. The wait ends
+//!      early (abort) when the assignment moves. Effects still running when the bound passes
+//!      are left to the at-least-once path (counted in
+//!      `ostro_cluster_handoff_effects_abandoned_total`); a crash or failover (no graceful
+//!      handoff) always re-drives in-flight effects on the new leader.
 //! 3. `freeze_appends()` (W11): new submissions are refused with the retryable
 //!    `leader_changed`, so the log end stops moving.
 //! 4. **Catch-up:** wait until the local log is fully durable and `to`'s durable LEO (the
@@ -59,6 +70,15 @@ pub type LogLookup = Arc<dyn Fn(PartitionId) -> Option<Arc<PartitionLogHandle>> 
 /// Test seam: the log view of a partition ([`HandoffLog`]).
 pub type HandoffLogLookup = Arc<dyn Fn(PartitionId) -> Option<Arc<dyn HandoffLog>> + Send + Sync>;
 
+/// Live effect tasks of a partition on this node (the server's bridge registry).
+pub type EffectsInFlight = Arc<dyn Fn(PartitionId) -> usize + Send + Sync>;
+
+/// Histogram: time a handoff waited for the partition's in-flight effects (step 2, effect drain).
+pub const EFFECT_DRAIN_SECONDS: &str = "ostro_cluster_handoff_effect_drain_seconds";
+/// Counter: effects still in flight when a handoff froze appends (they may be re-sent by the
+/// new leader).
+pub const EFFECTS_ABANDONED_TOTAL: &str = "ostro_cluster_handoff_effects_abandoned_total";
+
 /// Handoff timing (`[cluster]` keys, D-P13-26).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffConfig {
@@ -66,6 +86,9 @@ pub struct HandoffConfig {
     pub grace: Duration,
     /// `handoff_catchup_timeout`: wait for the target's durable LEO to equal ours.
     pub catchup_timeout: Duration,
+    /// `handoff_effect_drain`: wait this long for the partition's in-flight effects (step
+    /// 2, effect drain; only with an effects source; zero = no wait).
+    pub effect_drain: Duration,
 }
 
 impl Default for HandoffConfig {
@@ -73,9 +96,13 @@ impl Default for HandoffConfig {
         Self {
             grace: Duration::from_secs(2),
             catchup_timeout: Duration::from_secs(10),
+            effect_drain: Duration::from_secs(30),
         }
     }
 }
+
+/// How often the effect drain re-reads the in-flight count and the assignment.
+const DRAIN_POLL: Duration = Duration::from_millis(20);
 
 /// How often the catch-up wait re-reads the follower progress and the assignment.
 const CATCHUP_POLL: Duration = Duration::from_millis(10);
@@ -90,7 +117,7 @@ pub const CATCHUP_STALL: Duration = Duration::from_secs(2);
 /// for the whole proposal deadline.
 pub const ELECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Margin on top of `grace + catchup_timeout` for a remote `NodeOps.HandOff` call
+/// Margin on top of `grace + effect_drain + catchup_timeout` for a remote `NodeOps.HandOff` call
 /// (propose + apply + transport).
 const REMOTE_MARGIN: Duration = Duration::from_secs(20);
 
@@ -183,6 +210,7 @@ pub struct LocalHandoff {
     meta: Arc<dyn HandoffMeta>,
     logs: HandoffLogLookup,
     cfg: HandoffConfig,
+    effects: Option<EffectsInFlight>,
 }
 
 impl std::fmt::Debug for LocalHandoff {
@@ -217,7 +245,15 @@ impl LocalHandoff {
             meta,
             logs,
             cfg,
+            effects: None,
         }
+    }
+
+    /// Drain the partition's in-flight effects before freezing (step 2, effect drain), counted by
+    /// `effects` (the server passes its bridge registry).
+    pub fn with_effects_in_flight(mut self, effects: EffectsInFlight) -> Self {
+        self.effects = Some(effects);
+        self
     }
 
     /// This node's id.
@@ -264,6 +300,9 @@ impl LocalHandoff {
             Err(e) => return Ok(aborted(p, to, &format!("prepare: {e}"))),
         };
         let report = guard.report();
+        if let Err(reason) = self.drain_effects(p, epoch).await {
+            return Ok(abort(guard, p, to, &reason));
+        }
         guard.freeze_appends();
         let a = match self.catch_up(p, to, epoch, log.as_ref()).await {
             Ok(a) => a,
@@ -333,6 +372,55 @@ impl LocalHandoff {
             )),
             Err(e) => Ok(abort(guard, p, to, &format!("meta: {e}"))),
         }
+    }
+
+    /// Step 2, effect drain: wait until no effect task of `p` is live here, bounded by
+    /// `effect_drain`. `Err` (abort) only when the assignment moved meanwhile; the bound
+    /// passing is not an error (the remaining effects follow the at-least-once path).
+    async fn drain_effects(&self, p: PartitionId, epoch: Epoch) -> Result<(), String> {
+        let Some(effects) = &self.effects else {
+            return Ok(());
+        };
+        let bound = self.cfg.effect_drain;
+        let first = effects(p);
+        if first == 0 {
+            return Ok(());
+        }
+        let me = self.meta.node_id();
+        let started = tokio::time::Instant::now();
+        let mut left = first;
+        while left > 0 && started.elapsed() < bound {
+            match self.meta.assignment(p.0) {
+                Some(a) if a.leader == me && a.epoch == epoch.0 => {}
+                _ => {
+                    return Err(format!(
+                        "the assignment moved while draining {left} in-flight effect(s)"
+                    ));
+                }
+            }
+            tokio::time::sleep(DRAIN_POLL.min(bound.saturating_sub(started.elapsed()))).await;
+            left = effects(p);
+        }
+        let waited = started.elapsed();
+        metrics::histogram!(EFFECT_DRAIN_SECONDS).record(waited.as_secs_f64());
+        if left > 0 {
+            metrics::counter!(EFFECTS_ABANDONED_TOTAL).increment(left as u64);
+            warn!(
+                partition = p.0,
+                in_flight = left,
+                drained = first.saturating_sub(left),
+                ?bound,
+                "handoff: effects still in flight after handoff_effect_drain; the new leader may re-send them"
+            );
+        } else {
+            info!(
+                partition = p.0,
+                drained = first,
+                waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                "handoff: in-flight effects completed before the freeze"
+            );
+        }
+        Ok(())
     }
 
     /// Wait until the log is fully durable and `to` reached its end. Returns the assignment
@@ -457,7 +545,9 @@ impl NodeOpsHandoffClient {
             epoch: epoch.0,
         };
         let cfg = self.local.config();
-        let bound = cfg.grace + cfg.catchup_timeout + REMOTE_MARGIN;
+        // The leader's own executor runs with the same `[cluster]` timings (cluster-uniform
+        // configuration), so its effect drain is part of the bound.
+        let bound = cfg.grace + cfg.effect_drain + cfg.catchup_timeout + REMOTE_MARGIN;
         let resp = match tokio::time::timeout(bound, client.hand_off(req)).await {
             Ok(r) => r,
             Err(_) => {

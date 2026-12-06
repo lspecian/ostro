@@ -42,7 +42,9 @@ fn server_defaults() {
     let c = ServerConfig::server_defaults();
     assert_eq!(c.api.listen, "0.0.0.0:7700".parse::<SocketAddr>().unwrap());
     assert_eq!(c.node.data_dir, PathBuf::from("./ostro-data"));
-    assert_eq!(c.node.partitions, 16);
+    // HA fix (2026-12): divisible by 3 voters (8/8/8); the dev profile keeps 16.
+    assert_eq!(c.node.partitions, 24);
+    assert_eq!(c.node.partitions, ostro_server::config::SERVER_PARTITIONS);
     assert_eq!(c.log.format, LogFormat::Compact);
 }
 
@@ -1401,6 +1403,7 @@ fn phase13_defaults_match_d_p13_26_in_both_profiles() {
         assert_eq!(k.join_orphan_timeout.get(), Duration::from_secs(25 * 3600));
         assert_eq!(k.promote_lag, 64);
         assert_eq!(k.handoff_grace.get(), Duration::from_secs(2));
+        assert_eq!(k.handoff_effect_drain.get(), Duration::from_secs(30));
         assert_eq!(k.handoff_catchup_timeout.get(), Duration::from_secs(10));
         assert_eq!(k.shutdown_handoff_timeout.get(), Duration::from_secs(30));
         assert_eq!(k.leader_rebalance_interval.get(), Duration::from_secs(300));
@@ -1425,6 +1428,7 @@ join_timeout = "30s"
 join_orphan_timeout = "48h"
 promote_lag = 16
 handoff_grace = "500ms"
+handoff_effect_drain = "45s"
 handoff_catchup_timeout = "5s"
 shutdown_handoff_timeout = "1m"
 leader_rebalance_interval = "10m"
@@ -1457,6 +1461,7 @@ fn phase13_keys_parse_and_round_trip_in_both_profiles() {
         assert_eq!(k.join_orphan_timeout.get(), Duration::from_secs(48 * 3600));
         assert_eq!(k.promote_lag, 16);
         assert_eq!(k.handoff_grace.get(), Duration::from_millis(500));
+        assert_eq!(k.handoff_effect_drain.get(), Duration::from_secs(45));
         assert_eq!(k.handoff_catchup_timeout.get(), Duration::from_secs(5));
         assert_eq!(k.shutdown_handoff_timeout.get(), Duration::from_secs(60));
         assert_eq!(k.leader_rebalance_interval.get(), Duration::from_secs(600));

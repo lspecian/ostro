@@ -114,7 +114,14 @@ struct InFlight {
     expected_version: u64,
     proposed: Vec<u64>,
     state: FlightState,
+    /// `shrink` or `expand` (the `change` label of [`ISR_CHANGES_TOTAL`]).
+    change: &'static str,
 }
+
+/// Counter: applied ISR changes, labels `change` (`shrink`, `expand`) and `source`
+/// (`leader`: this publisher's measured change; `controller`: the Phase 12 controller's
+/// liveness shrink of a dead leader's or follower's partition).
+pub const ISR_CHANGES_TOTAL: &str = "ostro_isr_changes_total";
 
 /// Why [`IsrPublisher::run`] returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,6 +362,10 @@ impl IsrPublisher {
             expected_version: view.isr.version,
             proposed: proposed.clone(),
             state: FlightState::AwaitVisible,
+            change: match change {
+                isr::PendingChange::Add(_) => "expand",
+                isr::PendingChange::Remove(_) => "shrink",
+            },
         });
         self.propose(view.isr.version, proposed).await;
         None
@@ -380,6 +391,8 @@ impl IsrPublisher {
                 // counted in the maximal ISR) until then.
                 if let Some(f) = self.in_flight.as_mut() {
                     f.state = FlightState::AwaitVisible;
+                    metrics::counter!(ISR_CHANGES_TOTAL, "change" => f.change, "source" => "leader")
+                        .increment(1);
                 }
             }
             Ok(MetaResult::StaleVersion { current })

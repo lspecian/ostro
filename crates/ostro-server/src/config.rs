@@ -161,7 +161,7 @@ impl<'de> Deserialize<'de> for FriendlyDuration {
 pub struct NodeSection {
     /// Data directory (WAL, state, blobs, meta).
     pub data_dir: PathBuf,
-    /// Fixed partition count (P=16 single node).
+    /// Fixed partition count, bound at the first boot (server profile 24, dev profile 16).
     pub partitions: u16,
     /// Node id (1 for a single node).
     pub node_id: u64,
@@ -393,6 +393,15 @@ impl ExecutorSection {
 /// Default `[runs] retention` of the `ostro server` profile (D9: 7 days, written in hours
 /// because jiff's friendly parser rejects `7d` for unsigned durations).
 pub const SERVER_RETENTION: FriendlyDuration = FriendlyDuration::from_secs(168 * 3600);
+/// Server-profile `[node] partitions` (HA fix 2026-12): divisible by 1, 2, 3, 4, 6 and 8
+/// voters, so a 3-node cluster leads 8/8/8 instead of 16's 6/5/5 (one node carrying 12.5 %
+/// more and finishing last). 48 would also divide evenly but triples the per-partition cost
+/// of 16 (each partition owns a WAL, a fjall state database with its own block cache,
+/// memtables and worker thread, file descriptors and a share of snapshot/backup work);
+/// 24 costs half again. Bound at the first boot (`node.toml`, every state store): an
+/// existing data directory or cluster keeps its count. The dev profile keeps 16 (it never
+/// forms a cluster).
+pub const SERVER_PARTITIONS: u16 = 24;
 /// Default `[runs] retention` of the `ostro dev` profile (D9: 24 h).
 pub const DEV_RETENTION: FriendlyDuration = FriendlyDuration::from_secs(24 * 3600);
 
@@ -521,9 +530,12 @@ impl ServerConfig {
         c
     }
 
-    /// `ostro server` profile: all interfaces, `./ostro-data`, compact logs, 168 h retention.
+    /// `ostro server` profile: all interfaces, `./ostro-data`, compact logs, 168 h retention,
+    /// [`SERVER_PARTITIONS`] partitions.
     pub fn server_defaults() -> Self {
-        Self::default()
+        let mut c = Self::default();
+        c.node.partitions = SERVER_PARTITIONS;
+        c
     }
 
     /// Render as TOML (for `--print-config`); durations as friendly strings. Secrets
@@ -1717,11 +1729,18 @@ pub struct ClusterSection {
     pub promote_lag: u64,
     /// Handoff: wait this long for in-flight activations (D-P13-13, 13-11; default 2 s).
     pub handoff_grace: FriendlyDuration,
+    /// Handoff: wait this long for the partition's in-flight effects to complete (and their
+    /// results to commit on the old leader) before appends freeze, so the new leader does
+    /// not re-send them (HA fix 2026-12; default 30 s, the `[egress] default_timeout`;
+    /// `0s` = no wait). Set it to at least your longest effect timeout.
+    pub handoff_effect_drain: FriendlyDuration,
     /// Handoff: wait this long for the target to catch up (13-11; default 10 s).
     pub handoff_catchup_timeout: FriendlyDuration,
     /// Controlled shutdown: hand off for at most this long (13-11; default 30 s).
     pub shutdown_handoff_timeout: FriendlyDuration,
-    /// Preferred-leader balancing period (D-P13-12, 13-10; default 5 m).
+    /// Preferred-leader balancing fallback period (D-P13-12, 13-10; default 5 m). The
+    /// balancer also runs a few seconds after a replica rejoins the ISR or the membership
+    /// changes (HA fix 2026-12), with or without a replication policy.
     pub leader_rebalance_interval: FriendlyDuration,
     /// Concurrent partition moves of the placement controller (13-10; default 2).
     pub max_concurrent_moves: u32,
@@ -1815,6 +1834,7 @@ impl Default for ClusterSection {
             join_orphan_timeout: FriendlyDuration::from_secs(25 * 3600),
             promote_lag: 64,
             handoff_grace: FriendlyDuration::from_secs(2),
+            handoff_effect_drain: FriendlyDuration::from_secs(30),
             handoff_catchup_timeout: FriendlyDuration::from_secs(10),
             shutdown_handoff_timeout: FriendlyDuration::from_secs(30),
             leader_rebalance_interval: FriendlyDuration::from_secs(300),

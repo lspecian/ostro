@@ -25,9 +25,20 @@
 //!    raise on growth, balance); without one (a Phase 12 static cluster) only partitions with
 //!    a replica on a Draining / Removed member are moved (evacuation), so a static cluster
 //!    that never drains a node is left exactly as placed.
-//! 4. **balance** leaders: every `leader_rebalance_interval` (or on a trigger), when no move
-//!    is in flight, [`leaders::decide`] over the published ISR → at most one
-//!    `HandoffClient::hand_off` to an in-ISR preferred replica.
+//! 4. **balance** leaders, when no reassignment is in flight, with or without a
+//!    `ReplicationPolicy` (a static cluster's leaders return to where it was placed):
+//!    [`leaders::plan_moves`] over the published ISR → `HandoffClient::hand_off`s to in-ISR
+//!    preferred replicas, at most `max_concurrent_moves` handoffs running at once. A pass is
+//!    due (a) on a trigger, (b) every `leader_rebalance_interval` (the fallback), and (c)
+//!    promptly after a **rejoin**: when a partition's published ISR gains a member or the
+//!    Active member set changes, a *burst* starts [`BALANCE_SETTLE_MS`] later and runs on
+//!    every tick until no candidate is left. A partition whose balance handoff did not move
+//!    is retried only after [`BALANCE_RETRY_MS`] (a failing target is not hammered). The
+//!    first tick as meta leader only records the ISR (no burst); a rejoin seen by a later
+//!    tick, or the periodic pass, balances. Before the HA fix (2026-12) the balancer ran only
+//!    with a policy and moved one partition per 5 min, so failover leaders piled up on the
+//!    survivors (durable-bench: a later kill of the overloaded node re-sent every in-flight
+//!    effect it led).
 //!
 //! # Effective policy ([`effective_policy`])
 //!
@@ -57,7 +68,11 @@
 //!
 //! Metrics: `ostro_cluster_reassignments_in_flight` (gauge), `ostro_cluster_moves_total{result}`
 //! (counter: `started`, `step`, `completed`, `stale`, `rejected`, `refused`, `handoff_moved`,
-//! `handoff_failed`), `ostro_cluster_reassignments_blocked` (gauge).
+//! `handoff_failed`), `ostro_cluster_reassignments_blocked` (gauge),
+//! `ostro_cluster_partition_leaders{node}` (gauge, meta leader only: partitions each member
+//! leads in the published assignment; zeroed when this node stops leading meta) and
+//! `ostro_cluster_leader_balance_passes_total{reason}` (counter: `trigger`, `periodic`,
+//! `rejoin`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -90,6 +105,17 @@ pub const IN_FLIGHT_GAUGE: &str = "ostro_cluster_reassignments_in_flight";
 pub const MOVES_TOTAL: &str = "ostro_cluster_moves_total";
 /// Gauge: partitions that cannot start a move (`min_insync > |ISR|`).
 pub const BLOCKED_GAUGE: &str = "ostro_cluster_reassignments_blocked";
+/// Gauge: partitions each member leads (meta leader's published view), label `node`.
+pub const LEADERS_GAUGE: &str = "ostro_cluster_partition_leaders";
+/// Counter: leader-balancer passes that ran, label `reason` (`trigger`, `periodic`, `rejoin`).
+pub const BALANCE_PASSES: &str = "ostro_cluster_leader_balance_passes_total";
+
+/// A rejoin burst starts this long after the ISR expand / membership change that caused it,
+/// so the returning replica is not handed leadership the instant it re-enters the ISR.
+pub const BALANCE_SETTLE_MS: u64 = 3_000;
+/// A balance handoff of a partition is not retried within this long of the previous attempt
+/// (a failed handoff quiesces the partition for `handoff_grace` each time).
+pub const BALANCE_RETRY_MS: u64 = 10_000;
 
 /// A LeaderMove handoff is retried this long after the previous attempt.
 const HANDOFF_RETRY_MS: u64 = 2_000;
@@ -400,8 +426,56 @@ struct Memory {
     handoff_at: BTreeMap<u16, u64>,
     /// Handoffs still running.
     handoffs_running: BTreeSet<u16>,
-    /// Last leader-balancer pass (ms); set when leadership is gained.
+    /// Last periodic leader-balancer pass (ms); set when leadership is gained.
     balanced_at: Option<u64>,
+    /// Published ISR per partition at the previous tick (rejoin detection); empty until the
+    /// first tick as meta leader.
+    isr_seen: BTreeMap<u16, Vec<u64>>,
+    /// Active members at the previous tick (`None` until the first tick as meta leader).
+    active_seen: Option<Vec<u64>>,
+    /// When the pending rejoin burst was requested (ms); cleared once a pass finds no
+    /// candidate.
+    burst_since: Option<u64>,
+    /// Last balance handoff attempt per partition (ms), for [`BALANCE_RETRY_MS`].
+    balance_tried: BTreeMap<u16, u64>,
+    /// Node ids the leaders gauge was last published for (zeroed on leadership loss).
+    leaders_published: BTreeSet<u64>,
+}
+
+impl Memory {
+    /// Rejoin detection: `true` when some partition's ISR gained a member or the Active set
+    /// changed since the previous tick. The first call (fresh leadership) only records.
+    fn note_topology(&mut self, obs: &ClusterObs, active: &[u64]) -> bool {
+        let first = self.active_seen.is_none();
+        let mut event = !first && self.active_seen.as_deref() != Some(active);
+        for p in &obs.partitions {
+            if let Some(before) = self.isr_seen.get(&p.partition)
+                && p.isr.iter().any(|n| !before.contains(n))
+            {
+                event = true;
+            }
+        }
+        self.isr_seen = obs
+            .partitions
+            .iter()
+            .map(|p| (p.partition, p.isr.clone()))
+            .collect();
+        self.active_seen = Some(active.to_vec());
+        event && !first
+    }
+
+    /// Forget everything tied to meta leadership.
+    fn reset_leadership(&mut self) {
+        self.handoff_at.clear();
+        self.balanced_at = None;
+        self.isr_seen.clear();
+        self.active_seen = None;
+        self.burst_since = None;
+        self.balance_tried.clear();
+        for node in std::mem::take(&mut self.leaders_published) {
+            metrics::gauge!(LEADERS_GAUGE, "node" => node.to_string()).set(0.0);
+        }
+    }
 }
 
 struct Inner {
@@ -622,12 +696,107 @@ impl Inner {
         true
     }
 
+    /// Publish `ostro_cluster_partition_leaders{node}` for every member (0 for members that
+    /// lead nothing).
+    fn publish_leaders(&self, obs: &ClusterObs, parts: &[LeaderObs]) {
+        let counts = leaders::leader_counts(parts);
+        let mut mem = self.memory();
+        let nodes: BTreeSet<u64> = obs
+            .members
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(counts.keys().copied())
+            .collect();
+        for gone in mem.leaders_published.difference(&nodes) {
+            metrics::gauge!(LEADERS_GAUGE, "node" => gone.to_string()).set(0.0);
+        }
+        for node in &nodes {
+            let n = counts.get(node).copied().unwrap_or(0);
+            metrics::gauge!(LEADERS_GAUGE, "node" => node.to_string()).set(n as f64);
+        }
+        mem.leaders_published = nodes;
+    }
+
+    /// One balancer pass: start up to `max_concurrent_moves − running handoffs` preferred-
+    /// leader handoffs. The periodic pass re-arms its interval; a rejoin burst ends once no
+    /// candidate is left (ignoring the retry backoff and running handoffs).
+    #[allow(clippy::too_many_arguments)]
+    fn balance(
+        self: &Arc<Self>,
+        obs: &ClusterObs,
+        parts: &[LeaderObs],
+        active: &[u64],
+        reason: &'static str,
+        force: bool,
+        now: u64,
+        actions: &mut Vec<Action>,
+    ) {
+        let universe: BTreeSet<u64> = obs.members.iter().map(|(id, _)| *id).collect();
+        let live: BTreeSet<u64> = self
+            .live_set(&universe)
+            .into_iter()
+            .filter(|id| active.contains(id))
+            .collect();
+        let (skip, slots) = {
+            let mut mem = self.memory();
+            if reason == "periodic" || force {
+                mem.balanced_at = Some(now);
+            }
+            if leaders::decide(parts, &live, active.len()).is_none() {
+                // Balanced (as far as the live, in-ISR preferred replicas allow).
+                mem.burst_since = None;
+                return;
+            }
+            let mut skip: BTreeSet<u16> = mem.handoffs_running.iter().copied().collect();
+            if !force {
+                skip.extend(
+                    mem.balance_tried
+                        .iter()
+                        .filter(|(_, at)| now.saturating_sub(**at) < BALANCE_RETRY_MS)
+                        .map(|(p, _)| *p),
+                );
+            }
+            let slots = self
+                .cfg
+                .max_concurrent_moves
+                .max(1)
+                .saturating_sub(mem.handoffs_running.len());
+            (skip, slots)
+        };
+        if slots == 0 {
+            return;
+        }
+        let moves = leaders::plan_moves(parts, &live, active.len(), &skip, slots);
+        if moves.is_empty() {
+            return;
+        }
+        metrics::counter!(BALANCE_PASSES, "reason" => reason).increment(1);
+        for m in moves {
+            let Some(p) = obs.partition(m.partition) else {
+                continue;
+            };
+            self.memory().balance_tried.insert(m.partition, now);
+            if self.hand_off(p, m.to, true, now) {
+                tracing::info!(
+                    partition = m.partition,
+                    from = p.leader,
+                    to = m.to,
+                    reason,
+                    "leader balancer: handing off to the preferred replica"
+                );
+                actions.push(Action::HandOff {
+                    partition: m.partition,
+                    to: m.to,
+                    balance: true,
+                });
+            }
+        }
+    }
+
     async fn tick(self: &Arc<Self>, force: bool) -> TickReport {
         let mut report = TickReport::default();
         if !self.meta.is_leader() {
-            let mut mem = self.memory();
-            mem.handoff_at.clear();
-            mem.balanced_at = None;
+            self.memory().reset_leadership();
             return report;
         }
         report.leader = true;
@@ -712,42 +881,47 @@ impl Inner {
         report.in_flight = in_flight;
         metrics::gauge!(IN_FLIGHT_GAUGE).set(in_flight as f64);
 
-        // 4. leader balancer (one move per interval, nothing in flight).
+        // 4. leader balancer (nothing in flight; module docs).
+        let parts: Vec<LeaderObs> = obs
+            .partitions
+            .iter()
+            .map(|p| LeaderObs {
+                partition: p.partition,
+                replicas: p.replicas.clone(),
+                isr: p.isr.clone(),
+                leader: p.leader,
+            })
+            .collect();
+        self.publish_leaders(&obs, &parts);
         let interval_ms =
             u64::try_from(self.cfg.leader_rebalance_interval.as_millis()).unwrap_or(u64::MAX);
-        let due = {
+        let reason = {
             let mut mem = self.memory();
-            let since = *mem.balanced_at.get_or_insert(now);
-            force || (obs.policy.is_some() && now.saturating_sub(since) >= interval_ms)
-        };
-        if due && in_flight == 0 {
-            self.memory().balanced_at = Some(now);
-            let parts: Vec<LeaderObs> = obs
-                .partitions
-                .iter()
-                .map(|p| LeaderObs {
-                    partition: p.partition,
-                    replicas: p.replicas.clone(),
-                    isr: p.isr.clone(),
-                    leader: p.leader,
-                })
-                .collect();
-            let universe: BTreeSet<u64> = obs.members.iter().map(|(id, _)| *id).collect();
-            let live: BTreeSet<u64> = self
-                .live_set(&universe)
-                .into_iter()
-                .filter(|id| active.contains(id))
-                .collect();
-            if let Some(m) = leaders::decide(&parts, &live, active.len())
-                && let Some(p) = obs.partition(m.partition)
-                && self.hand_off(p, m.to, true, now)
-            {
-                actions.push(Action::HandOff {
-                    partition: m.partition,
-                    to: m.to,
-                    balance: true,
-                });
+            if mem.note_topology(&obs, &active) && mem.burst_since.is_none() {
+                mem.burst_since = Some(now);
+                tracing::info!(
+                    settle_ms = BALANCE_SETTLE_MS,
+                    "ISR expand or membership change: leader balancing soon"
+                );
             }
+            let since = *mem.balanced_at.get_or_insert(now);
+            if force {
+                Some("trigger")
+            } else if mem
+                .burst_since
+                .is_some_and(|b| now.saturating_sub(b) >= BALANCE_SETTLE_MS)
+            {
+                Some("rejoin")
+            } else if now.saturating_sub(since) >= interval_ms {
+                Some("periodic")
+            } else {
+                None
+            }
+        };
+        if let Some(reason) = reason
+            && in_flight == 0
+        {
+            self.balance(&obs, &parts, &active, reason, force, now, &mut actions);
         }
         report.actions = actions;
         report
