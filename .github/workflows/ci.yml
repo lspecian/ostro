@@ -485,7 +485,7 @@ jobs:
     # The gnu leg's long tail (failpoint suites, mutant matrices, tier C, campaign smoke) split
     # out of `test` (run 47587517349 hit the 180 min cap): the two jobs now run in parallel.
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 200
     env:
       T: x86_64-unknown-linux-gnu
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
