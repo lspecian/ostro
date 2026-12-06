@@ -61,9 +61,12 @@ pub struct SnapshotConfig {
     /// Never snapshot more often than this (default 60 s).
     pub min_interval: Duration,
     /// Take a snapshot early once this many envelope bytes were appended since the last one
-    /// (default 256 MiB).
+    /// (default 64 MiB: with the WAL trim floor at the snapshot, this bounds the WAL bytes a
+    /// partition keeps beyond its state).
     pub bytes_threshold: u64,
-    /// Local snapshots retained per partition (default 2).
+    /// Local snapshots retained per partition (default 1). The trim floor is the oldest
+    /// retained snapshot, so with 1 the WAL is trimmed up to the newest durable snapshot; a
+    /// larger `keep` keeps proportionally more WAL as a fallback against a damaged snapshot.
     pub keep: usize,
 }
 
@@ -73,8 +76,8 @@ impl Default for SnapshotConfig {
             enabled: true,
             interval: Duration::from_secs(3600),
             min_interval: Duration::from_secs(60),
-            bytes_threshold: 256 * 1024 * 1024,
-            keep: 2,
+            bytes_threshold: 64 * 1024 * 1024,
+            keep: 1,
         }
     }
 }

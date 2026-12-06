@@ -441,8 +441,8 @@ fn phase8_defaults_match_p8_d22() {
     assert!(s.enabled);
     assert_eq!(s.interval, HOUR);
     assert_eq!(s.min_interval, Duration::from_secs(60));
-    assert_eq!(s.bytes_threshold, 268_435_456);
-    assert_eq!(s.keep, 2);
+    assert_eq!(s.bytes_threshold, 67_108_864);
+    assert_eq!(s.keep, 1);
     // [backup] -> BackupConfig (off)
     let b = c.backup.to_backup_config();
     assert!(!c.backup.enabled() && !b.enabled());

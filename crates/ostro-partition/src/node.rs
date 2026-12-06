@@ -129,6 +129,11 @@ pub struct NodeConfig {
     pub replay_observer: Option<crate::replay_observer::ReplayObserverFactory>,
 }
 
+/// Default WAL segment size (rotation threshold). Retention deletes only whole segments below
+/// the trim floor, so a segment must fill (or reach its 30 min age) before its bytes can go;
+/// the vendored WAL's 250 MiB default kept up to 250 MiB per partition untrimmable.
+pub const DEFAULT_WAL_SEGMENT_BYTES: u64 = 64 << 20;
+
 impl NodeConfig {
     /// Defaults: node id 1, default store/machine/WAL/leader configs, [`LocalLeadership`],
     /// [`SystemClock`], [`StartMode::Leader`], no assignment source ([`LocalAssignments`]) (clock-exempt: doc reference).
@@ -139,7 +144,10 @@ impl NodeConfig {
             node_id: 1,
             store: StoreConfig::default(),
             machine: MachineConfig::default(),
-            wal: GroupCommitConfig::default(),
+            wal: GroupCommitConfig {
+                rotation_size_bytes: DEFAULT_WAL_SEGMENT_BYTES,
+                ..GroupCommitConfig::default()
+            },
             leader: LeaderConfig::default(),
             mode: StartMode::Leader,
             leadership: Arc::new(LocalLeadership),
