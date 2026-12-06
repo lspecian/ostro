@@ -345,7 +345,11 @@ impl PartitionStore {
     pub fn checkpoint(&self, applied: Offset) -> Result<(), StoreError> {
         self.ks(Table::Meta)
             .insert(meta::K_CHECKPOINTED, applied.0.to_be_bytes())?;
-        self.persist()
+        self.persist()?;
+        // A burst that ended while flushes were outstanding left the buffer over budget with
+        // no later commit to enforce it.
+        self.enforce_write_buffer()?;
+        Ok(())
     }
 
     fn persist(&self) -> Result<(), StoreError> {

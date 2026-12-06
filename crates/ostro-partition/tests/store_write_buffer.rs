@@ -46,8 +46,10 @@ fn memtables_stay_within_the_budget() {
             write(&store, chunk * 100..(chunk + 1) * 100);
             peak = peak.max(store.write_buffer_size());
         }
-        // Flushes run in the background: once they drain, the buffer is below the budget.
+        // Flushes run in the background and the budget is enforced after a commit (or a
+        // checkpoint): once they drain, the next commit brings the buffer under the budget.
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut next = 1000u32;
         while store.write_buffer_size() > 2 * MIB {
             assert!(
                 Instant::now() < deadline,
@@ -55,15 +57,19 @@ fn memtables_stay_within_the_budget() {
                 store.write_buffer_size()
             );
             std::thread::sleep(Duration::from_millis(20));
+            write(&store, next..next + 1);
+            next += 1;
         }
         // A soft budget: while flushes are outstanding nothing more is sealed, so a burst can
         // overshoot by what is written meanwhile; it never grows with the data written.
         assert!(peak < 24 * MIB, "peak write buffer {peak}");
-        store.checkpoint(Offset(1000)).expect("checkpoint");
+        store
+            .checkpoint(Offset(u64::from(next)))
+            .expect("checkpoint");
     }
     // Everything is readable after a reopen.
     let (store, meta) = PartitionStore::open(dir.path(), p, count, &cfg).expect("reopen");
-    assert_eq!(meta.applied, Offset(1000));
+    assert!(meta.applied >= Offset(1000), "{:?}", meta.applied);
     let r = store.reader();
     for i in [0u32, 1, 499, 999] {
         let v = r
