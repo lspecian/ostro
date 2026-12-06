@@ -387,7 +387,7 @@ impl LocalHandoff {
             return Ok(());
         }
         let me = self.meta.node_id();
-        let started = tokio::time::Instant::now();
+        let started = tokio::time::Instant::now(); // clock-exempt: tokio monotonic bound of a local wait (like the catch-up timeout), never replicated.
         let mut left = first;
         while left > 0 && started.elapsed() < bound {
             match self.meta.assignment(p.0) {
