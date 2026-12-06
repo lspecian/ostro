@@ -60,11 +60,12 @@ pub struct GrpcControlPlane {
 
 /// Whether tonic built `s` on this side from a failure below the gRPC layer (the
 /// connection reset or closed mid-call, an I/O error): such a status carries the error it
-/// came from as its source. A status decoded from a server's trailers has no source.
+/// came from as its source (including a `hyper::Error`: an h2 reset or a body read failure
+/// mid-response, which tonic reports as `INTERNAL "h2 protocol error: ..."`). A status decoded from a server's trailers has no source.
 fn is_client_transport_failure(s: &tonic::Status) -> bool {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(s);
     while let Some(e) = cur {
-        if e.is::<tonic::transport::Error>() || e.is::<std::io::Error>() {
+        if e.is::<tonic::transport::Error>() || e.is::<std::io::Error>() || e.is::<hyper::Error>() {
             return true;
         }
         cur = e.source();
@@ -2057,6 +2058,47 @@ mod tests {
         }
         let e = status_to_error(&tonic::Status::deadline_exceeded("late"));
         assert_eq!(e.code, ErrorCode::Unavailable);
+    }
+
+    /// A peer connection that dies mid-response surfaces as a tonic status whose source is a
+    /// `hyper::Error` (`INTERNAL "h2 protocol error: error reading a body from connection"`):
+    /// it must be a retryable `unavailable`, while a server-sent `INTERNAL` stays internal.
+    #[tokio::test]
+    async fn peer_connection_dropped_mid_body_is_unavailable() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let _ = sock.write_all(b"not http at all\r\n\r\n").await;
+        });
+        let sock = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (mut tx, conn) = hyper::client::conn::http1::handshake::<_, axum::body::Body>(
+            hyper_util::rt::TokioIo::new(sock),
+        )
+        .await
+        .expect("handshake");
+        tokio::spawn(conn);
+        let req = hyper::Request::builder()
+            .uri("/")
+            .body(axum::body::Body::empty())
+            .expect("req");
+        let hyper_err = tx.send_request(req).await.expect_err("garbage reply");
+
+        let mut status = tonic::Status::internal(format!("h2 protocol error: {hyper_err}"));
+        status.set_source(std::sync::Arc::new(hyper_err));
+        let e = status_to_error(&status);
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert_eq!(
+            e.code.http_status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // A server's own INTERNAL carries no client-side source: still a 500.
+        let e = status_to_error(&tonic::Status::internal("boom"));
+        assert_eq!(e.code, ErrorCode::Internal);
     }
 
     #[tokio::test]

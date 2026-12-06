@@ -20,6 +20,8 @@ jiff.workspace = true
 serde.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+# Peer-call transport failures: hyper::Error in a tonic status source chain.
+hyper.workspace = true
 # Phase 14 (14-02): Ostro-Module-Signature header decoding.
 base64.workspace = true
 # FakeControlPlane only (feature "fake")
@@ -33,6 +35,8 @@ fake = ["dep:sha2"]
 ostro-api = { path = ".", features = ["fake"] }
 insta.workspace = true
 reqwest.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
 sha2.workspace = true
 
 [lints]
