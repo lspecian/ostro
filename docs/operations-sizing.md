@@ -43,7 +43,7 @@ The embedded executor runs activations under two node-wide limits:
 | Key | Default | What it bounds |
 |---|---|---|
 | `slots` | 64 | Activations doing CPU-side work at once: replaying, running guest code, appending to the journal, preparing a module. |
-| `max_parked` | 512 | Activations parked hot **without** a slot: waiting on an in-flight effect (HTTP, SQL, object store) or a timer due within `[engine] hot_wait`. `0` = a parked activation keeps its slot (the behaviour before 1.0). |
+| `max_parked` | 1024 | Activations parked hot **without** a slot: waiting on an in-flight effect (HTTP, SQL, object store) or a timer due within `[engine] hot_wait`. `0` = a parked activation keeps its slot (the behaviour before 1.0). |
 | `lease_ttl` | `30s` | How long a silent executor keeps its lease before the run is re-granted. |
 | `heartbeat` | `lease_ttl / 3` | Lease renewal period while an activation is alive (also while it is parked). |
 | `max_attempt_failures` | 3 | Failed attempts (including the last) before the run fails. |
@@ -53,10 +53,18 @@ The embedded executor runs activations under two node-wide limits:
 still in flight, its activation first commits what it journaled (the effect's intent), then
 parks hot and returns its slot, so the dispatcher can start another run on it. When the effect
 completes, the activation takes a slot again before the guest continues; a resuming activation
-gets the next free slot ahead of new dispatches. If the wait outlasts `[engine] hot_wait` the
-activation is evicted as before and re-activated later. Effect semantics do not change: an
+gets the next free slot ahead of new dispatches. Effect semantics do not change: an
 effect is sent after its intent is committed, a re-activation re-issued effect attaches to
 the running task instead of sending again, and the completion is journaled once (first wins).
+
+**No replay every `hot_wait`.** A park that gave its slot back and waits only on in-flight
+effects is not cut at `[engine] hot_wait`: it waits for the effects, however long the call
+takes. It ends early only on memory pressure (the over-budget LRU below), lease loss or
+cancellation, a partition handoff, or a 10-minute backstop (the effect's own timeouts and
+retry policy end it well before that). Before this, the park was evicted at every `hot_wait`
+(2 s) and the run replayed, about 15 replays for a 30 s LLM call. A park that kept its slot, or
+that also waits on a timer, keeps the `hot_wait` window. `[engine] activation_timeout` counts
+only the time the activation holds its slot.
 
 So `slots` sizes CPU work, not in-flight I/O. Before 1.0 a parked activation kept its slot,
 and 64 slots with a 4 s LLM call limited a node to 16 calls per second whatever its CPU
@@ -66,7 +74,7 @@ the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high whil
 and `ostro_executor_slots_yielded` is not near `max_parked`.
 
 **What bounds memory.** A parked activation keeps its Wasm instance. A node therefore has at
-most `slots + max_parked` leased embedded activations (576 by default), and an activation
+most `slots + max_parked` leased embedded activations (1,088 by default), and an activation
 parks without its slot only when:
 
 - the engine pool can still admit `slots` more instances of its size after the park (so a
@@ -74,18 +82,18 @@ parks without its slot only when:
 - `[engine] node_memory_budget` is not exceeded (above it, parked instances are evicted
   least recently parked first, as before).
 
-Otherwise it parks holding its slot. For heavy languages the pool decides first: with
-`class = "rust"`, QuickJS fits 230 live instances and Python 78
-([below](#the-instance-budget-especially-for-python)), so fewer activations give their slot
-back. Raise `[engine] pool_total_instances` and `node_memory_budget` together with
-`max_parked` for I/O-bound TypeScript or Python agents.
+Otherwise it parks holding its slot. With the server defaults
+([below](#the-instance-budget-especially-for-python)) a node keeps about 1,000 Rust or about
+620 QuickJS activations parked without a slot (the pool keeps room for `slots` more), limited
+further by the memory budget on small nodes. Python is limited to 233 live instances by
+`class = "rust"`: set `class = "python"` for Python agents.
 
 **Caps and fairness.** A parked activation still holds its lease, so it counts toward its
 tenant's `max_concurrency` and its queue's concurrency limits. Those limits count runs in
 progress; `slots` counts CPU. Weighted fair scheduling decides which ready run gets a free
 slot. A parked activation that resumes takes the next slot in arrival order, ahead of new
-runs. `[engine] activation_timeout` counts guest and park time, not time spent waiting for a
-slot to resume. Fuel is not consumed while parked.
+runs. `[engine] activation_timeout` counts the time the activation holds its slot, not
+slot-less parking or waiting for a slot to resume. Fuel is not consumed while parked.
 
 **More effects in flight per crash.** Effects are at least once across a crash: an effect
 that is in flight when its node dies is sent again by the re-activation, with the same
@@ -131,23 +139,38 @@ Only activations that are running or parked hot count.
 
 Two limits decide how many instances are live at once:
 
-- **The pool** (`[engine] pool_total_instances`, default 1000, and the core-instance budget set
-  by `[engine] class`). A Python instance takes 38 core instances. With the default
-  `class = "rust"` a node holds only **78 live Python instances**; the rest wait (they do not
-  fail). Set `class = "python"` or `"mixed"` on nodes that run Python: up to 1,000 live Python
-  instances. QuickJS instances take 3 memory slots each, so at most `pool_total_instances / 3`
-  (333) are live.
-- **The memory budget** (`[engine] node_memory_budget`, default 1 GiB), charged with each
-  instance's declared linear memory. Above it, parked instances are evicted (and re-activated
+- **The pool** (`[engine] pool_total_instances`, server default **2048**, and the
+  core-instance budget set by `[engine] class`). A pool slot reserves about 4 GiB of address
+  space (2048 slots: about 8 TiB, reserved, not committed, not RAM). With
+  `class = "rust"` and no `pool_total_core_instances`, a server sizes the core-instance budget
+  so QuickJS (13 core instances and 3 memories per instance) reaches its memories limit:
+  `ceil(2048 / 3) × 13` = 8,879 core instances. A node then holds **2,048 Rust, 682 QuickJS or
+  233 Python** live instances; the rest wait (they do not fail). Set `class = "python"` or
+  `"mixed"` on nodes that run Python: up to 2,048 live Python instances. (The engine library
+  default used by embedded mode and workers stays 1,000 instances.)
+- **The memory budget** (`[engine] node_memory_budget`, default **auto**: half of the memory
+  available to the process, the cgroup limit when one is set, else physical memory, at least
+  1 GiB; set bytes to override), charged with each instance's declared linear memory. Above it, parked instances are evicted (and re-activated
   later, never failed). Per GiB that is about 963 Rust, **64 Python**, 481 QuickJS or 112
   StarlingMonkey parked instances. Raise it for Python-heavy nodes.
 
+**Sizing an I/O-bound agent node (TypeScript / QuickJS).** A parked QuickJS instance is charged
+2.13 MiB against the budget but costs about 0.43 MiB of private memory (1.1 MiB RSS), so the
+charge is a safe upper bound (re-measured 2026-12-06 with `resources.rs idle_rss`, 50 parked
+`ts_conf_timer` instances: 436 KB private, 450 KB PSS, 1,136 KB RSS, 2,228,224 B charged). On a node with 8 GiB the auto budget is 4 GiB, about 1,900
+QuickJS instances by charge, so the pool binds first at 682 live instances. That is about 620
+agents parked on LLM calls without a slot, about 150 calls per second per node with 4 s calls,
+for about 0.3 GiB (PSS) to 0.75 GiB (RSS) of physical memory. For more, raise
+`pool_total_instances` (3 per QuickJS instance), `max_parked` and, on nodes under 3 GiB,
+`node_memory_budget` together: `pool_total_instances = 6144` and `max_parked = 2048` keep about
+2,000 agents parked (24 TiB of reserved address space, about 1 to 2.3 GiB of physical memory).
+
 | `[engine] class` | Rust | Python | QuickJS | StarlingMonkey |
 |---|---|---|---|---|
-| `rust` (default), `typescript` | 1,000 | 78 | 230 | 1,000 |
-| `python`, `mixed` | 1,000 | 1,000 | 333 | 1,000 |
+| `rust` (default), `typescript` | 2,048 | 233 | 682 | 2,048 |
+| `python`, `mixed` | 2,048 | 2,048 | 682 | 2,048 |
 
-(live instances per node at `pool_total_instances = 1000`; details in
+(live instances per node at the server default `pool_total_instances = 2048`; details in
 [sdk-resources.md](sdk-resources.md#pool-sizing-eng-2)). Fuel also differs by language: a
 Python step burns far more fuel than the same Rust step
 ([sdk-resources.md](sdk-resources.md#fuel-per-language-pf-w6-from-09-07--s9)).

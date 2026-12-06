@@ -64,6 +64,18 @@ async fn server() -> TestServer {
     start_server_with_bridge(tmpfs_dir(), BridgeTestOpts::default()).await
 }
 
+/// A server whose parked activations keep their executor slot (`[executor] max_parked =
+/// 0`), so a park on an in-flight effect is still cut at `hot_wait`: the tests of the
+/// evict-and-replay path mid-effect use it (a slot-less park waits for the effect instead,
+/// `tests/effect_slots.rs`).
+async fn server_evicting() -> TestServer {
+    let opts = BridgeTestOpts {
+        extra_toml: "[executor]\nmax_parked = 0\n".into(),
+        ..BridgeTestOpts::default()
+    };
+    start_server_with_bridge(tmpfs_dir(), opts).await
+}
+
 /// Deploy `guest` under its own name with egress to the mock; returns the module name.
 async fn deploy_with_egress(s: &TestServer, guest: &str, mock: &MockProvider) -> String {
     let module = s.deploy_named(guest, guest, None).await;
@@ -618,7 +630,7 @@ async fn unresolvable_child_completes_unknown_workflow() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completed_journal_no_contact() {
     let mock = MockProvider::start().await;
-    let s = server().await;
+    let s = server_evicting().await;
     deploy_with_egress(&s, "fx-http", &mock).await;
 
     // The 3 s /pay outlives the 2 s hot wait: the activation evicts (HotWaitElapsed) with
@@ -749,7 +761,7 @@ async fn uncompleted_effect_redriven_not_repaired() {
 async fn evicted_inflight_wakes() {
     let mock = MockProvider::start().await;
     let proxy = detached_proxy(mock.addr()).await;
-    let mut s = server().await;
+    let mut s = server_evicting().await;
     let module = s.deploy_named("fx-http", "fx-http", None).await;
     put_egress(&s, &module, &[&proxy]).await;
 

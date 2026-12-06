@@ -39,6 +39,11 @@ use crate::replay::{CommandResult, WaitOutcome, token};
 use crate::sink::AppendError;
 use ostro_types::live::{EffectRetry, LiveEffect};
 
+/// Backstop for a slot-less park on in-flight effects (see `parked`): the bridge always
+/// completes an effect (its own timeouts and retry policy end in a failure outcome), so
+/// this only bounds a lost completion; the re-activation then re-drives the effect.
+pub const SLOTLESS_EFFECT_PARK_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
 fn evict<T>(reason: EvictReason) -> wasmtime::Result<T> {
     Err(wasmtime::Error::new(Evict { reason }))
 }
@@ -243,10 +248,21 @@ impl HostState {
         hash: CommandHash,
     ) -> wasmtime::Result<Vec<Completion>> {
         let guard = hot.parked.park();
-        let deadline = tokio::time::Instant::now() + hot.hot_wait;
+        let parked_at = tokio::time::Instant::now();
         // Give the executor slot back while parked (crate::exec_slot). An eviction below
         // leaves it given back: the next activation of the lease resumes it first.
         let yielded = self.yield_slot(hot);
+        // A slot-less park that waits only on in-flight effects holds no slot and no CPU,
+        // so it is not cut at `hot_wait` (each cut cost a full replay): it waits for the
+        // effects, bounded only by memory pressure (the LRU below), cancellation (lease
+        // loss), a closed input stream (handoff) and the SLOTLESS_EFFECT_PARK_MAX backstop.
+        // Every other park keeps the `hot_wait` window.
+        let window = if yielded && self.waits_on_effects_only(ops) {
+            SLOTLESS_EFFECT_PARK_MAX.max(hot.hot_wait)
+        } else {
+            hot.hot_wait
+        };
+        let deadline = parked_at + window;
         loop {
             tokio::select! {
                 biased;
@@ -274,7 +290,7 @@ impl HostState {
                     {
                         drop(guard);
                         if yielded {
-                            self.resume_slot(&hot.cancel).await?;
+                            self.resume_slot(&hot.cancel, parked_at).await?;
                         }
                         return self.completions(list);
                     }
@@ -316,11 +332,31 @@ impl HostState {
         yielded
     }
 
-    /// Take the executor slot again before guest code continues. The wait is added to
-    /// the wall deadline; an external eviction while waiting evicts (`External`).
+    /// Whether every still-open op of `ops` (except the cancellation op) is an effect
+    /// (in flight: its `EffectScheduled` was committed before the park).
+    fn waits_on_effects_only(&self, ops: &[OpId]) -> bool {
+        let mut open = ops
+            .iter()
+            .copied()
+            .filter(|&op| op != CANCELLATION_OP && self.replay.completion_for(op).is_none())
+            .peekable();
+        open.peek().is_some()
+            && open.all(|op| {
+                matches!(
+                    self.replay.op_kind(op).map(|e| &e.body),
+                    Some(EventBody::EffectScheduled(_))
+                )
+            })
+    }
+
+    /// Take the executor slot again before guest code continues. The time since
+    /// `parked_at` (slot-less park plus the wait for a slot) is added to the wall
+    /// deadline: `engine.activation_timeout` counts time spent holding the slot. An
+    /// external eviction while waiting evicts (`External`).
     async fn resume_slot(
         &mut self,
         cancel: &tokio_util::sync::CancellationToken,
+        parked_at: tokio::time::Instant,
     ) -> wasmtime::Result<()> {
         let Some(slot) = self.exec_slot.clone() else {
             return Ok(());
@@ -331,9 +367,9 @@ impl HostState {
             _ = cancel.cancelled() => return evict(EvictReason::External),
             () = slot.resume() => {}
         }
-        let waited = started.elapsed();
-        metrics::histogram!("ostro_executor_slot_wait_seconds").record(waited.as_secs_f64());
-        self.extend_wall_deadline(waited);
+        metrics::histogram!("ostro_executor_slot_wait_seconds")
+            .record(started.elapsed().as_secs_f64());
+        self.extend_wall_deadline(parked_at.elapsed());
         Ok(())
     }
 }

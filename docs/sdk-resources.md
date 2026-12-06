@@ -189,7 +189,7 @@ Measured (`pool_mixed`, all runs `conf_timer`):
 | default `class = rust` (3,000 core instances, 78 Python at once): 100 concurrent Python runs, timers fire after 300 ms | peak 3,000 / 3,000 slots; the 79th–100th waited for permits; **all 100 completed** in 630 ms, 0 `AttemptFailed` |
 | `class = mixed`, `total_instances = 60`: 30 QuickJS runs | 09-19, before the fix (core budget only, admits 175): **19 parked / 11 failed (run 1), 20 parked / 10 failed (run 2)**, the failures with `AttemptFailed(Trap("instance pool exhausted (engine.pool.total_instances=60): maximum concurrent limit of 60 for memory stripe 0 reached"))`. Since eng2-mem (memories budget admits 20): **20 parked, 10 waiting, 0 failed**; the waiters park as soon as parked runs release memories (also the non-ignored `quickjs_memories_wait_for_admission` in `tests/polyglot_engine.rs`) |
 
-How many live instances fit per node at the default `total_instances = 1000`. The limit
+How many live instances fit per node at the engine library default `total_instances = 1000` (a server defaults to 2048 instances and a QuickJS-sized core budget, [operations-sizing.md](operations-sizing.md#the-instance-budget-especially-for-python)). The limit
 is the smallest of the four budgets; past it, runs wait:
 
 | `[engine] class` | core budget | Rust | Python | QuickJS | StarlingMonkey |

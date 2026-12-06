@@ -15,6 +15,15 @@
   [docs/operations-sizing.md](docs/operations-sizing.md#executor-slots-executor). New metrics
   `ostro_executor_slots_yielded`, `ostro_executor_slot_yields_total`,
   `ostro_executor_slot_wait_seconds`.
+- A slot-less park waiting only on in-flight effects is no longer evicted and replayed every
+  `[engine] hot_wait` (about 15 replays for a 30 s LLM call); it waits for the effects, ended
+  only by memory pressure, lease loss, handoff or a 10 min backstop. `activation_timeout` now
+  counts only the time an activation holds its slot.
+- Server defaults sized for agent workloads: `[engine] pool_total_instances` 2048 (was 1000),
+  a core-instance budget that lets QuickJS reach `pool_total_instances / 3` under
+  `class = "rust"` (682 live QuickJS, was 230), `[engine] node_memory_budget` auto (half of the
+  cgroup or physical memory, at least 1 GiB; was 1 GiB) and `[executor] max_parked` 1024. The
+  engine library defaults (embedded mode, workers) are unchanged.
 
 ### Large payloads
 - Fix: TypeScript workflows with step or run payloads above about 2 MB failed with

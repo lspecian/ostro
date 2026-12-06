@@ -21,11 +21,18 @@
 //!   keeps the slot (no parked capacity left, or no slot held), exactly as before.
 //! - **Resume.** Before a resolved wait returns to the guest the host awaits
 //!   [`ExecSlot::resume`]; guest code therefore only ever runs while the slot is held. The
-//!   time spent waiting for the slot is added to the activation's wall deadline
-//!   (`engine.activation_timeout` bounds guest and park time, not queueing for a slot).
+//!   whole slot-less time (the park and the wait for a slot) is added to the
+//!   activation's wall deadline: `engine.activation_timeout` bounds the time the
+//!   activation holds its slot.
 //!   A wait that ends in an eviction does not resume: the activation ends, and whoever
 //!   runs the next activation of the lease resumes first (the server's executor does so at
 //!   the start of every job).
+//! - **Window.** A slot-less park that waits only on in-flight effects is not cut at
+//!   `engine.hot_wait` (that cut evicted and replayed the run every window, ~15 replays
+//!   for a 30 s LLM call): it waits for the effects, ended only by memory pressure (the
+//!   parked LRU), cancellation (lease loss), a closed input stream (handoff) or a 10 min
+//!   backstop. A park that kept its slot, or that also waits on a timer, keeps the
+//!   `hot_wait` window.
 //! - **Gate (instances, memory).** A yielding activation keeps its Wasm instance, so
 //!   yielding lets more activations be live than there are slots. The host yields only
 //!   when (1) the node memory budget is not over its limit and (2) the pool admission

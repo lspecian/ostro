@@ -4,11 +4,16 @@
 //!
 //! - **throughput**: with `[executor] slots = 4`, 16 runs each blocked in one 1.5 s HTTP
 //!   effect finish in about one effect latency, not `16 / 4 × 1.5 s = 6 s`.
-//! - **one send across a yield and a re-activation**: with `slots = 1`, a run whose effect
-//!   outlives `[engine] hot_wait` yields its slot (another run completes on it meanwhile),
-//!   is evicted `hot_wait_elapsed`, re-activates, re-issues the effect (the re-drive attaches
-//!   to the live bridge task) and completes; the target saw exactly one request.
+//! - **one send across a yield and a re-activation**: with `slots = 1`, a run parked on a
+//!   slow effect yields its slot (another run completes on it meanwhile); pausing it mid-
+//!   effect revokes its lease (the parked activation is evicted), resuming re-activates it,
+//!   the replay re-issues the effect (the re-drive attaches to the live bridge task) and the
+//!   run completes; the target saw exactly one request.
 //! - **`max_parked = 0`** keeps the old behaviour (the park keeps its slot).
+//! - **no replay per `hot_wait`**: a slot-less park on a 10 s effect with `hot_wait = 1 s`
+//!   (and `activation_timeout = 5 s`, which counts slot time only) completes in one
+//!   activation: no `hot_wait_elapsed` eviction, no re-activation. A park that keeps its
+//!   slot (`max_parked = 0`) is still cut at `hot_wait`.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 mod common;
@@ -27,8 +32,12 @@ const RUN_LIMIT: Duration = Duration::from_secs(60);
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn setup(mock: &MockProvider, executor_toml: &str) -> TestServer {
+    setup_with(mock, executor_toml, "").await
+}
+
+async fn setup_with(mock: &MockProvider, executor_toml: &str, engine_toml: &str) -> TestServer {
     let opts = BridgeTestOpts {
-        extra_toml: format!("[executor]\n{executor_toml}\n"),
+        extra_toml: format!("[executor]\n{executor_toml}\n[engine]\n{engine_toml}\n"),
         ..BridgeTestOpts::default()
     };
     let s = start_server_with_bridge(tmpfs_dir(), opts).await;
@@ -135,14 +144,13 @@ async fn max_parked_zero_keeps_the_slot() {
 async fn yield_and_reactivation_send_the_effect_once() {
     let _g = SERIAL.lock().await;
     let mock = MockProvider::start().await;
-    // One slot; the default hot_wait (2 s) is shorter than the effect.
     let s = setup(&mock, "slots = 1").await;
     let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
     completed(&s, &w).await;
-    let elapsed0 = metric(&s, "ostro_activation_evictions_total", "hot_wait_elapsed").await;
+    let external0 = metric(&s, "ostro_activation_evictions_total", "external").await;
     let yields0 = metric(&s, "ostro_executor_slot_yields_total", "").await;
 
-    let slow = start_get(&s, format!("{}/slow?ms=4500", mock.base_url())).await;
+    let slow = start_get(&s, format!("{}/slow?ms=6000", mock.base_url())).await;
     // Wait until the slow request is in flight (its activation parked).
     let t0 = Instant::now();
     while mock.requests_to("/slow") == 0 {
@@ -152,27 +160,42 @@ async fn yield_and_reactivation_send_the_effect_once() {
     // The only slot is free while the slow run is parked: another run completes on it.
     let quick = start_get(&s, format!("{}/echo", mock.base_url())).await;
     completed(&s, &quick).await;
-    assert_eq!(
-        mock.requests_to("/slow"),
-        1,
-        "still in flight, not yet completed"
-    );
     let quick_done = t0.elapsed();
-    completed(&s, &slow).await;
-    eprintln!("effect_slots: quick run done {quick_done:?} into a 4.5 s effect on 1 slot");
+    eprintln!("effect_slots: quick run done {quick_done:?} into a 6 s effect on 1 slot");
     assert!(
         quick_done < Duration::from_millis(3_500),
         "the quick run waited for the slow run's slot ({quick_done:?})"
     );
+    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await > yields0);
 
-    // Exactly one HTTP call at the target, across the yield, the hot-wait eviction and the
+    // Mid-effect: pause (revokes the lease, evicts the parked activation), then resume
+    // (re-activation: the replay re-issues the effect while it is still in flight).
+    let post = |path: String| {
+        let req = s.http.post(s.url(&path)).json(&json!({}));
+        async move {
+            let r = req.send().await.expect("POST");
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+        }
+    };
+    post(format!("/v1/runs/{slow}/pause")).await;
+    let t1 = Instant::now();
+    while metric(&s, "ostro_activation_evictions_total", "external").await <= external0 {
+        assert!(
+            t1.elapsed() < RUN_LIMIT,
+            "the parked activation was never evicted"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    post(format!("/v1/runs/{slow}/resume")).await;
+    assert!(
+        t0.elapsed() < Duration::from_secs(6),
+        "resumed before the effect completed"
+    );
+    completed(&s, &slow).await;
+
+    // Exactly one HTTP call at the target, across the yield, the eviction and the
     // re-activation (whose re-issued call attached to the live bridge task).
     assert_eq!(mock.requests_to("/slow"), 1, "the effect was sent once");
-    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await > yields0);
-    assert!(
-        metric(&s, "ostro_activation_evictions_total", "hot_wait_elapsed").await > elapsed0,
-        "the slow run was evicted and re-activated mid-effect"
-    );
     // The journal holds one schedule and one completion of the op.
     let j = s.journal(&slow).await;
     let n =
@@ -185,4 +208,69 @@ async fn yield_and_reactivation_send_the_effect_once() {
         n(|b| matches!(b, ostro_types::journal::EventBody::EffectCompleted(_))),
         1
     );
+}
+
+/// Activations ended (any outcome) and `hot_wait_elapsed` evictions so far.
+async fn activation_counts(s: &TestServer) -> (f64, f64) {
+    (
+        metric(s, "ostro_activation_outcomes_total", "").await,
+        metric(s, "ostro_activation_evictions_total", "hot_wait_elapsed").await,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slotless_park_waits_for_a_long_effect_without_replays() {
+    let _g = SERIAL.lock().await;
+    let mock = MockProvider::start().await;
+    let s = setup_with(
+        &mock,
+        "slots = 4",
+        "hot_wait = \"1s\"\nactivation_timeout = \"5s\"",
+    )
+    .await;
+    let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &w).await;
+    let (acts0, elapsed0) = activation_counts(&s).await;
+
+    let t0 = Instant::now();
+    let run = start_get(&s, format!("{}/slow?ms=10000", mock.base_url())).await;
+    completed(&s, &run).await;
+    let took = t0.elapsed();
+    let (acts1, elapsed1) = activation_counts(&s).await;
+    eprintln!(
+        "effect_slots: 10 s effect, hot_wait 1 s: {took:?}, activations {}, hot_wait evictions {}",
+        acts1 - acts0,
+        elapsed1 - elapsed0
+    );
+    assert_eq!(mock.requests_to("/slow"), 1, "the effect was sent once");
+    assert_eq!(
+        elapsed1 - elapsed0,
+        0.0,
+        "no hot_wait eviction while slot-less"
+    );
+    assert_eq!(
+        acts1 - acts0,
+        1.0,
+        "one activation, no re-activation or replay"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn park_holding_its_slot_keeps_the_hot_wait_window() {
+    let _g = SERIAL.lock().await;
+    let mock = MockProvider::start().await;
+    let s = setup_with(&mock, "max_parked = 0", "hot_wait = \"1s\"").await;
+    let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &w).await;
+    let (acts0, elapsed0) = activation_counts(&s).await;
+
+    let run = start_get(&s, format!("{}/slow?ms=2500", mock.base_url())).await;
+    completed(&s, &run).await;
+    let (acts1, elapsed1) = activation_counts(&s).await;
+    assert_eq!(mock.requests_to("/slow"), 1, "the effect was sent once");
+    assert!(
+        elapsed1 - elapsed0 >= 1.0,
+        "cut at hot_wait while holding the slot"
+    );
+    assert!(acts1 - acts0 >= 2.0, "re-activated after the cut");
 }

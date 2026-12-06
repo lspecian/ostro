@@ -251,11 +251,14 @@ pub struct EngineSection {
     pub activation_fuel: u64,
     /// `engine.compile_permits` (default 2).
     pub compile_permits: usize,
-    /// `engine.node_memory_budget` in bytes (default 1 GiB).
+    /// `engine.node_memory_budget` in bytes. `0` (the default) = auto: half of the memory
+    /// available to the process (the cgroup limit when one is set, else physical memory),
+    /// at least 1 GiB ([`auto_node_memory_budget`]).
     pub node_memory_budget: u64,
     /// `engine.continue_as_new_events` (default 10,000).
     pub continue_as_new_events: u64,
-    /// `engine.pool.total_instances` (default 1000).
+    /// `engine.pool.total_instances` (default 2048 on a server; the engine library default
+    /// is 1000).
     pub pool_total_instances: u32,
     /// `engine.class` (plan 09-07): guest language class sizing the pool, `rust` (default),
     /// `python`, `typescript` or `mixed`.
@@ -275,9 +278,9 @@ impl Default for EngineSection {
             activation_timeout: e.activation_timeout.into(),
             activation_fuel: e.activation_fuel,
             compile_permits: e.compile_permits,
-            node_memory_budget: e.node_memory_budget,
+            node_memory_budget: 0,
             continue_as_new_events: e.continue_as_new_events,
-            pool_total_instances: e.pool.total_instances,
+            pool_total_instances: SERVER_POOL_TOTAL_INSTANCES,
             class: EngineClass::default(),
             pool_total_core_instances: e.pool.total_core_instances,
         }
@@ -290,19 +293,84 @@ impl EngineSection {
         let d = EngineConfig::default();
         let mut pool = d.pool.clone();
         pool.total_instances = self.pool_total_instances;
-        pool.total_core_instances = self.pool_total_core_instances;
+        pool.total_core_instances = self.pool_total_core_instances.or_else(|| {
+            // Rust / TypeScript classes size 3 core instances per instance, which caps
+            // QuickJS (13 core instances, 3 memories) at 23 % of the pool. Give the core
+            // budget enough room for QuickJS to reach its memories limit
+            // (`total_instances / 3`); Python and mixed already have more.
+            let class: ostro_engine::config::LanguageClass = self.class.into();
+            let by_class = self
+                .pool_total_instances
+                .saturating_mul(class.core_instances_per_instance());
+            let quickjs = self.pool_total_instances.div_ceil(3).saturating_mul(13);
+            (quickjs > by_class).then_some(quickjs)
+        });
         EngineConfig {
             class: self.class.into(),
             hot_wait: self.hot_wait.get(),
             activation_timeout: self.activation_timeout.get(),
             activation_fuel: self.activation_fuel,
             compile_permits: self.compile_permits,
-            node_memory_budget: self.node_memory_budget,
+            node_memory_budget: if self.node_memory_budget == 0 {
+                auto_node_memory_budget()
+            } else {
+                self.node_memory_budget
+            },
             continue_as_new_events: self.continue_as_new_events,
             pool,
             ..d
         }
     }
+}
+
+/// Server default of `[engine] pool_total_instances`: 2048 live instances (about 8 TiB of
+/// reserved, uncommitted address space). With the QuickJS core-instance floor of
+/// [`EngineSection::to_engine_config`] that is 682 live QuickJS, 2048 Rust or 233 Python
+/// instances under `class = "rust"`.
+pub const SERVER_POOL_TOTAL_INSTANCES: u32 = 2048;
+
+/// Floor of the auto `[engine] node_memory_budget`.
+pub const MIN_NODE_MEMORY_BUDGET: u64 = 1 << 30;
+
+/// The auto `[engine] node_memory_budget`: half of the memory available to this process,
+/// at least [`MIN_NODE_MEMORY_BUDGET`].
+pub fn auto_node_memory_budget() -> u64 {
+    available_memory_bytes().map_or(MIN_NODE_MEMORY_BUDGET, |m| {
+        (m / 2).max(MIN_NODE_MEMORY_BUDGET)
+    })
+}
+
+/// Memory available to this process: the smallest of the cgroup v2 `memory.max`, the
+/// cgroup v1 `memory.limit_in_bytes` (own cgroup, then the root of the mount) and
+/// `MemTotal`. `None` when nothing can be read (non-Linux).
+pub fn available_memory_bytes() -> Option<u64> {
+    fn read_u64(p: &str) -> Option<u64> {
+        std::fs::read_to_string(p).ok()?.trim().parse().ok()
+    }
+    let mut limits = Vec::new();
+    // cgroup v2: the process's own cgroup (unified line `0::/path`), then the mount root.
+    if let Ok(cg) = std::fs::read_to_string("/proc/self/cgroup") {
+        for line in cg.lines() {
+            if let Some(path) = line.strip_prefix("0::") {
+                let p = format!("/sys/fs/cgroup{}/memory.max", path.trim_end_matches('/'));
+                limits.extend(read_u64(&p));
+            }
+        }
+    }
+    limits.extend(read_u64("/sys/fs/cgroup/memory.max"));
+    // cgroup v1 (an unlimited group reports a huge value; MemTotal below wins).
+    limits.extend(read_u64("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+    if let Ok(mi) = std::fs::read_to_string("/proc/meminfo") {
+        limits.extend(mi.lines().find_map(|l| {
+            let kb = l
+                .strip_prefix("MemTotal:")?
+                .trim()
+                .strip_suffix("kB")?
+                .trim();
+            kb.parse::<u64>().ok().map(|k| k.saturating_mul(1024))
+        }));
+    }
+    limits.into_iter().filter(|&b| b > 0).min()
 }
 
 /// `[engine] class` values (plan 09-07); an unknown value is a config error listing these.
@@ -351,7 +419,7 @@ pub struct ExecutorSection {
     /// a short timer gives its slot back (up to `max_parked` of them; see
     /// `ostro_engine::exec_slot`), so slots bound CPU work, not in-flight I/O.
     pub slots: u32,
-    /// Activations that may be parked hot **without** a slot at once (default 512; 0 = a
+    /// Activations that may be parked hot **without** a slot at once (default 1024; 0 = a
     /// parked activation keeps its slot, the pre-1.0 behaviour). Leased embedded
     /// activations per node are at most `slots + max_parked`; each keeps its Wasm instance
     /// while parked, within the engine pool and `[engine] node_memory_budget` (a park
@@ -372,7 +440,7 @@ impl Default for ExecutorSection {
     fn default() -> Self {
         Self {
             slots: 64,
-            max_parked: 512,
+            max_parked: 1024,
             lease_ttl: FriendlyDuration::from_secs(30),
             heartbeat: None,
             max_attempt_failures: 3,
