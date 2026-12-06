@@ -177,6 +177,21 @@ else
   echo "note: openssl missing, generated-CA checks skipped"
 fi
 
+# The listener certificate names the client Service, the headless pods and clusterDomain.
+if command -v openssl >/dev/null 2>&1; then
+  apitls=$(doc_named "$def" Secret t-ostro-api-tls)
+  assert "default: generated API TLS Secret" test -n "$apitls"
+  san_of() { sed -n 's/^  tls.crt: "\(.*\)"$/\1/p' <<<"$1" | base64 -d | openssl x509 -noout -ext subjectAltName; }
+  leaf=$(san_of "$apitls")
+  for n in t-ostro-server t-ostro-server.ostro.svc t-ostro-server.ostro.svc.cluster.local \
+           t-ostro-server-2.t-ostro-server-headless.ostro.svc.cluster.local localhost; do
+    assert "default: API cert SAN $n" grep -Eq "DNS:$n(,|$)" <<<"$leaf"
+  done
+  dom=$("$HELM" template t "$CHART" --namespace ostro --set clusterDomain=k8s.example)
+  assert "clusterDomain: API cert SAN uses it" \
+    grep -Eq "DNS:t-ostro-server.ostro.svc.k8s.example(,|$)" <<<"$(san_of "$(doc_named "$dom" Secret t-ostro-api-tls)")"
+fi
+
 # existingSecret everywhere: no Secret object, no literal bearer or key material.
 prod=$(render "$CHART/ci/keda-values.yaml")
 assert "existingSecret: no Secret rendered" test "$(count_kind "$prod" Secret)" -eq 0

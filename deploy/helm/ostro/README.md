@@ -4,10 +4,10 @@ Ostro `1.0.0-rc.1` on Kubernetes (>= 1.29): a static 3-voter server StatefulSet,
 worker pool, optional KEDA 2.21 scaling and five NetworkPolicies (Phase 14, D-P14-26,
 DIST-02).
 
-> **Status.** The chart is validated offline only (`scripts/helm-check.sh`: `helm lint
-> --strict`, `helm template | kubeconform -strict` against the Kubernetes 1.34.12 and KEDA
-> 2.21.1 schemas, structural assertions). It has not been installed on a cluster yet; a
-> live install (kind/k3d or a cluster you control) is an open human step.
+> **Status.** Validated offline (`scripts/helm-check.sh`: `helm lint --strict`, `helm template |
+> kubeconform -strict` against the Kubernetes 1.34.12 and KEDA 2.21.1 schemas, structural
+> assertions) and on a live cluster (see "Live test" below). Not covered live: KEDA and the
+> NetworkPolicies.
 
 ## What it renders
 
@@ -19,6 +19,7 @@ DIST-02).
 | PodDisruptionBudget | `minAvailable: 2` (metadata quorum), only when replicas > 1 |
 | ConfigMap `<fullname>-server-config` | one node config per ordinal (`<fullname>-server-<i>.toml`) |
 | Secrets `<fullname>-{auth,sealing,cluster-ca}` | only when no `existingSecret` is given, generated at install (see "Secrets") |
+| Secret `<fullname>-api-tls` | `server.apiTls.mode: self-signed`: the client listener certificate, issued by the cluster CA for every Service and pod name (see "Client TLS") |
 | Deployment `<fullname>-worker` | remote workers (`ostro worker`), SIGTERM drain, no Service |
 | ScaledObject (+ TriggerAuthentication) | `keda.enabled`; prometheus or metrics-api, `minReplicaCount: 0` |
 | 5 NetworkPolicies | `networkPolicy.enabled` (matrix below) |
@@ -105,8 +106,10 @@ the old key.
 | `server.ports.client` / `.cluster` / `.replication` | `7700` / `7701` / `7702` | client listener; cluster listener (MetaPeer, Replication, worker protocol, mTLS); `[cluster] replication_listen` (0 = off) |
 | `server.logLevel` | `info` | `[log] level` (JSON format) |
 | `server.maxConnections` | `0` | `[api] max_connections` (0 = half the soft open-file limit, 64..16384); see "Open files" |
-| `server.apiTls.mode` | `self-signed` | `self-signed` (CA-issued), `files`, `off` |
+| `server.apiTls.mode` | `self-signed` | `self-signed` (chart-issued from the cluster CA, names the Services), `files`, `off` |
 | `server.apiTls.existingSecret` | `""` | TLS Secret for `files` |
+| `server.apiTls.extraSans` | `[]` | extra DNS names in the `self-signed` certificate (Ingress, LoadBalancer host) |
+| `server.apiTls.certDays` | `3650` | validity of the `self-signed` certificate |
 | `server.ui.enabled` | `false` | `[ui] enabled` |
 | `server.resources` | 1 CPU / 2 Gi request, 8 Gi limit | |
 | `server.storage.size` / `.storageClass` | `20Gi` / default | PVC per pod |
@@ -175,10 +178,52 @@ Both use activation value `0` (the first ready run wakes a pool at zero) and
 `ceil(demand / target)` replicas; the pool returns to zero only after `cooldownPeriod` with
 no demand, and demand counts runs still executing on workers.
 
-The default self-signed listener certificate does not name the Service, so KEDA cannot
-verify it: use `server.apiTls.mode: files` with a certificate for
-`<fullname>-server.<namespace>.svc` (cert-manager), or `keda.metricsApi.unsafeSsl: true`.
+KEDA does not trust the cluster CA, so with the default `self-signed` listener certificate use
+`keda.metricsApi.unsafeSsl: true`, or `server.apiTls.mode: files` with a certificate from a CA
+KEDA trusts (cert-manager) for `<fullname>-server.<namespace>.svc`.
 Standalone manifests are in `examples/keda/` (they supersede `deploy/keda/` from Phase 7).
+
+## Client TLS
+
+With `server.apiTls.mode: self-signed` (the default) the chart issues the client listener
+certificate itself and runs the server in `[api.tls] mode = "files"` on it (Secret
+`<fullname>-api-tls`, `tls.crt` = leaf + cluster CA, `tls.key`, `ca.crt`). The server's own
+self-signed certificate only names the pod hostname and loopback, so a client dialing the
+Service failed verification. The chart certificate carries these DNS names (with
+`<ns>` = release namespace, `<cd>` = `clusterDomain`) and `127.0.0.1`/`::1`:
+
+- `<fullname>-server`, `.<ns>`, `.<ns>.svc`, `.<ns>.svc.<cd>` (the client Service);
+- the same four forms of `<fullname>-server-headless`, a wildcard `*.<fullname>-server-headless.<ns>.svc.<cd>`
+  and every pod name `<fullname>-server-<i>.<fullname>-server-headless[.<ns>[.svc[.<cd>]]]`;
+- `localhost` and `server.apiTls.extraSans`.
+
+The certificate is signed by the cluster CA, so clients verify it with `ca.crt` from the CA
+Secret: `curl --cacert ca.crt https://<fullname>-server.<ns>.svc:7700/healthz`, or
+`OSTRO_CA_FILE=ca.crt ostro ...`. On `helm upgrade` the chart looks up the existing
+`<fullname>-api-tls` and reuses it while the name set and the CA are unchanged (annotation
+`ostro.io/san-hash`), so certificates are stable; changing `replicas`, `clusterDomain`, the
+release namespace or `extraSans` re-issues it (the server reloads the mounted files). `helm template` and `--dry-run` cannot
+look up the cluster and render a throwaway certificate; real installs and upgrades are
+unaffected. Validity is `certDays` (default 10 years, like the CA); there is no automatic
+renewal, so for production prefer `mode: files` with cert-manager.
+
+## Live test
+
+Run against a microk8s cluster (Kubernetes 1.32, hostpath storage class), image
+`ghcr.io/lspecian/ostro:1.0.0-rc.1`, from a local checkout of this chart:
+
+- `replicas: 1` and `replicas: 3` installs: pods Ready, `GET /v1/cluster/status` lists three
+  active voters; the Service is reachable over TLS with `curl --cacert` (and the `ostro` CLI
+  with `OSTRO_CA_FILE`) using all Service name forms and a headless pod name.
+- A module deployed with `ostro deploy --activate` and a run started with `ostro run` completed.
+- `helm upgrade` without changes: pods not restarted, certificate Secret byte-identical.
+- Deleting one voter pod: it restarts, rejoins (three live voters) and the cluster keeps
+  serving runs.
+- Worker pool (`worker.enabled`, join token Secret): the worker pins the CA hash from the
+  generated CA Secret, joins through the Service and reports ready.
+- `helm uninstall`; the `keep` Secrets and the PVCs are removed by hand
+  (`kubectl delete pvc -l app.kubernetes.io/instance=<release>`, `kubectl delete secret
+  <fullname>-{auth,sealing,cluster-ca}`); reinstalling over them fails until they are deleted.
 
 ## NetworkPolicy matrix
 

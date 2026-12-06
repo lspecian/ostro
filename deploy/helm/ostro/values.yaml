@@ -71,6 +71,12 @@ server:
     mode: self-signed
     # -- kubernetes.io/tls Secret (tls.crt, tls.key) for mode=files; reloaded on renewal.
     existingSecret: ""
+    # -- Extra DNS names for the chart-issued certificate (mode=self-signed), e.g. an
+    # Ingress or LoadBalancer host. The Service, headless and pod names are always included.
+    extraSans: []
+    # -- Validity in days of the chart-issued certificate (mode=self-signed). It is signed by
+    # the cluster CA, reused across upgrades and re-issued only when the names or the CA change.
+    certDays: 3650
   ui:
     # -- [ui] enabled: serve /ui (token-mode sign-in, 14-21).
     enabled: false
@@ -199,9 +205,9 @@ keda:
       # -- Secret holding a read-scoped bearer (`ostro auth token create --name keda --scope read --system`).
       name: ""
       key: token
-    # -- Skip certificate verification (the self-signed listener certificate does not
-    # name the Service). Prefer server.apiTls.mode=files with a certificate for
-    # <fullname>-server.<namespace>.svc.
+    # -- Skip certificate verification (KEDA does not trust the cluster CA that signs the
+    # default listener certificate). Prefer server.apiTls.mode=files with a certificate for
+    # <fullname>-server.<namespace>.svc from a CA KEDA trusts.
     unsafeSsl: false
 
 networkPolicy:

@@ -142,6 +142,17 @@
             },
             "existingSecret": {
               "type": "string"
+            },
+            "extraSans": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "certDays": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false,

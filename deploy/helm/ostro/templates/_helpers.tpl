@@ -98,6 +98,42 @@ app.kubernetes.io/component: worker
 {{- if eq .Values.server.apiTls.mode "off" }}http{{ else }}https{{ end }}
 {{- end }}
 
+{{/*
+Mode written to [api.tls]. The chart's `self-signed` mode is rendered as `files`: the chart
+issues the listener certificate itself (secret.yaml, <fullname>-api-tls) because the
+server's own self-signed certificate only names the pod hostname and loopback, never the
+Service names clients dial.
+*/}}
+{{- define "ostro.apiTlsMode" -}}
+{{- if eq .Values.server.apiTls.mode "off" }}off{{ else }}files{{ end }}
+{{- end }}
+
+{{/* The kubernetes.io/tls Secret behind [api.tls] files. */}}
+{{- define "ostro.apiTlsSecret" -}}
+{{- if eq .Values.server.apiTls.mode "self-signed" }}{{ printf "%s-api-tls" (include "ostro.fullname" .) }}{{ else }}{{ .Values.server.apiTls.existingSecret }}{{ end }}
+{{- end }}
+
+{{/*
+DNS names of the chart-issued listener certificate (JSON list): the client Service, the
+headless Service, every pod behind it (plus a wildcard for voters added later), localhost
+and server.apiTls.extraSans.
+*/}}
+{{- define "ostro.apiSans" -}}
+{{- $ns := .Release.Namespace }}{{- $d := .Values.clusterDomain }}
+{{- $svc := include "ostro.server" . }}{{- $hl := include "ostro.headless" . }}
+{{- $out := list "localhost" }}
+{{- range $n := list $svc $hl }}
+{{- $out = concat $out (list $n (printf "%s.%s" $n $ns) (printf "%s.%s.svc" $n $ns) (printf "%s.%s.svc.%s" $n $ns $d)) }}
+{{- end }}
+{{- $out = append $out (printf "*.%s.%s.svc.%s" $hl $ns $d) }}
+{{- range $i := until (int .Values.server.replicas) }}
+{{- $pod := printf "%s-%d" $svc $i }}
+{{- $out = concat $out (list (printf "%s.%s" $pod $hl) (printf "%s.%s.%s" $pod $hl $ns) (printf "%s.%s.%s.svc" $pod $hl $ns) (printf "%s.%s.%s.svc.%s" $pod $hl $ns $d)) }}
+{{- end }}
+{{- $out = concat $out .Values.server.apiTls.extraSans }}
+{{- $out | uniq | toJson }}
+{{- end }}
+
 {{/* Secret names: an existing Secret wins, else the chart-generated one. */}}
 {{- define "ostro.authSecret" -}}
 {{- default (printf "%s-auth" (include "ostro.fullname" .)) .Values.auth.existingSecret }}
@@ -175,8 +211,8 @@ listen = "0.0.0.0:{{ int $p.client }}"
 max_connections = {{ int (default 0 $v.server.maxConnections) }}
 
 [api.tls]
-mode = {{ $v.server.apiTls.mode | quote }}
-{{- if eq $v.server.apiTls.mode "files" }}
+mode = {{ include "ostro.apiTlsMode" $root | quote }}
+{{- if ne $v.server.apiTls.mode "off" }}
 cert_file = "/etc/ostro/api-tls/tls.crt"
 key_file = "/etc/ostro/api-tls/tls.key"
 {{- end }}
