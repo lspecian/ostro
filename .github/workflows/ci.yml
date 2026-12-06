@@ -473,7 +473,10 @@ jobs:
         # target/debug reaches ~78G after the legs above, mostly test executables nothing
         # below reuses (the feature builds relink their own); cargo rebuilds any it needs.
         run: |
-          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+          # test executables are target/debug/build/<pkg>/<hash>/out/<name>-<hash> on this
+          # toolchain (target/debug/deps on older ones); build scripts are kept
+          find target/debug -type f -perm -u+x ! -name 'build-script-*' ! -name '*.so' \
+            -regextype posix-extended -regex '.*/(out|deps)/[A-Za-z0-9_]+-[0-9a-f]{16}' -delete || true
           rm -rf target/debug/incremental
           bash scripts/ci-disk.sh 'before failpoint suites'
       - if: matrix.name == 'linux-x86_64-gnu'
