@@ -37,7 +37,8 @@ fn guest_wasm() -> Option<Vec<u8>> {
     if !node_ok {
         return None;
     }
-    let out: PathBuf = std::env::temp_dir().join(format!("ostro-ts-large-{}.wasm", std::process::id()));
+    let out: PathBuf =
+        std::env::temp_dir().join(format!("ostro-ts-large-{}.wasm", std::process::id()));
     let st = Command::new("bash")
         .arg(root.join("sdks/scripts/build-guest.sh"))
         .arg("ts")
@@ -45,7 +46,8 @@ fn guest_wasm() -> Option<Vec<u8>> {
         .arg(&out)
         .status()
         .ok()?;
-    st.success().then(|| std::fs::read(&out).expect("read built guest"))
+    st.success()
+        .then(|| std::fs::read(&out).expect("read built guest"))
 }
 
 async fn run(rt: &Runtime, wasm: &[u8], workflow: &str, input: Value) -> ActivationOutcome {
@@ -105,11 +107,17 @@ async fn ts_payloads_up_to_the_default_maximum_complete() {
     for bytes in [3_000_000u64, max] {
         for workflow in ["big-step", "big-result", "big-both"] {
             let o = run(&rt, &wasm, workflow, json!({"bytes": bytes})).await;
-            assert!(matches!(o, ActivationOutcome::Completed { .. }), "{workflow} {bytes}: {o:?}");
+            assert!(
+                matches!(o, ActivationOutcome::Completed { .. }),
+                "{workflow} {bytes}: {o:?}"
+            );
         }
     }
     let o = run(&rt, &wasm, "big-input", json!({"s": "y".repeat(3_000_000)})).await;
-    assert!(matches!(o, ActivationOutcome::Completed { .. }), "big-input: {o:?}");
+    assert!(
+        matches!(o, ActivationOutcome::Completed { .. }),
+        "big-input: {o:?}"
+    );
 
     // Over the limit: the clear limit error, never fuel_exhausted (also for a huge payload).
     for bytes in [max + 1, 10_000_000] {
