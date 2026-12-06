@@ -265,8 +265,13 @@ the freeze allows (§14.2).
 |---|---|---|
 | `worker_threads` | 1 | P databases means P worker pools; 2 workers measured within noise |
 | `max_journaling_size` | 64 MiB (fjall's minimum) | bounds the journal replayed on reopen |
-| `max_memtable_size` (per keyspace) | 8 MiB | fjall's 64 MiB default reproduces the S3 ~120 ms write stall |
-| `cache_size` (block cache) | 16 MiB | per partition, so memory scales with P; see the throughput note below |
+| `max_memtable_size` (per keyspace) | 4 MiB (8 MiB before the storage footprint work) | fjall's 64 MiB default reproduces the S3 ~120 ms write stall; persisted per keyspace at creation, so older stores keep 8 MiB |
+| `write_buffer_size` (all memtables of the database) | 16 MiB (server: `[storage] write_buffer_bytes / P`) | enforced by Ostro after each apply commit (fjall 3.1.13 does not enforce its own `max_write_buffer_size`): every non-empty memtable is sealed and flushed |
+| `cache_size` (block cache) | 16 MiB (server: `[storage] cache_bytes / P`) | per partition, so memory scales with P; see the throughput note below. fjall's cache cannot be shared across databases: its block keys are per-database tree ids |
+
+fjall preallocates each journal file to 64 MiB with `set_len` (a compile-time constant in fjall
+3.1.13). On Linux filesystems that support sparse files this reserves no blocks: `du` shows only
+what was written, `ls -l` shows 64 MiB.
 
 How fjall bounds the replay window: each journal file is preallocated to 64 MiB. The active journal is rotated during a memtable flush once its write position passes 64,000,000 bytes. When sealed journals reach `max_journaling_size`, the keyspaces pinning the oldest journal are flushed. Reopen replays the un-flushed journal(s): about one active journal plus sealed ones up to the cap.
 
@@ -462,7 +467,7 @@ Every golden above is pinned as an append-only prefix by `crates/ostro-types/tes
 
 ### 14.2 Evolution rules (amended D18, amended D20)
 
-- **Additive only.** New prost fields, oneof variants, enum values, keyspaces (appended to `TABLES` in RESERVATIONS order, placeholder rule §13), meta keys and outcome codes. Nothing is ever reused or renumbered; a removed item is `retired`. `Cmd` tags 1–7 were frozen in Phase 2; journal kinds are append-only; `EVENT_CODEC_VER` stays 1.
+- **Additive only.** New prost fields, oneof variants, enum values, keyspaces (appended to `TABLES` in RESERVATIONS order, placeholder rule §13), meta keys and outcome codes. Nothing is ever reused or renumbered; a removed item is `retired`. `Cmd` tags 1–7 were frozen in Phase 2; journal kinds are append-only; `EVENT_CODEC_VER` stayed 1 until the pre-1.0 storage footprint work introduced codec v2 (§20), which reads every codec 1 event unchanged and is written only once every member reads it.
 - **Partition state-store values are derived only while the full log is retained.** Deleting `state/pNNNN` rebuilds them from the log. **Once Phase 8 enables log trimming, snapshot rows become a source of truth: every `STATE_FORMAT`/`VALUE_FORMAT` change must then ship a row migrator (vN → vN+1)**, applied at snapshot install and at store open. Snapshots carry `state_format`, and readers accept every older snapshot format (also for Phase 12 follower install and Phase 13 N/N-1 upgrades).
 - **Meta (D20, amended by Phase 14 F2 and Phase 12 F8).** Meta records and the snapshot are positional postcard, so fields are never added to an existing meta struct. A post-freeze meta change is either (a) a **registered ext tag** on an existing record, or (b) a new `MetaRecord` variant appended in RESERVATIONS §10 order **plus a `META_FORMAT` bump** with decoders for every older format. Every meta record ends with `ext: Vec<u8>` in one TLV codec (`crates/ostro-meta/src/ext.rs`): `varint(tag u32) ‖ varint(len u32) ‖ postcard(value)`, tags strictly increasing, tag 0 invalid, unknown tags preserved on read-modify-write and ignored by readers. Tags are one global space registered in RESERVATIONS §10b (15 = golden/test only; 96–102 registered for Phase 13; 144–145 for Phase 11). An ext tag is the **bump-free extension path**: no new variant, no META_FORMAT bump. Appending a `MetaCommand` variant changes no existing encoding and needs no bump either.
 - **BlobRef invariant** (Phase 8 F5, Phase 12 F11). A `BlobRef` appears only in a `PayloadRef` field of a prost message or of a documented state value (postcard `SignalSlot::Pending.event`, the prost `PayloadRef` rows of `payloads`, the prost `JournalEvent` rows of `events`), **never inside opaque payload bytes**. This covers log commands too: every BlobRef in a log command sits in a `PayloadRef` field of the prost `Command` tree, so a follower can fetch the blobs before acknowledging, and blob GC and backups find every reference without decoding journal payloads.
@@ -725,3 +730,32 @@ TLV values (postcard, §14.2 meta rule); unknown tags preserved and ignored. Tag
 
 `<data>/cluster-seeds.toml` (`{node_id, cluster_id, seeds}`) is the durable join marker, written first by `ostro cluster join` (tmp, fsync, rename, dir fsync); with blank meta it makes the node a joiner. The joined certificate set lives under `<data>/tls/joined/{ca.pem,node.pem,node.key}` (Phase 7's `<data>/tls/node.{crt,key}` are untouched). `node.toml` is completed from the marker when missing.
 
+
+## 20. Journal event codec v2
+
+Pre-1.0 storage footprint work. `crates/ostro-types/src/journal.rs` module docs are the source of
+truth; `journal_v1.txt` is unchanged and still decodes, the v2 forms are pinned by unit tests.
+
+- **Elided request bodies.** `EffectScheduled` gained a trailing `elided_body:
+  Option<BodyRef { len: u64, sha256: [u8; 32] }>`. With it set, the journaled request has no
+  body. Bodies over 128 bytes are elided (`[storage] elide_request_bodies`). The body is never
+  read from the journal (F1): the live activation hands it to the effect driver and a re-drive
+  gets it from the replaying guest; a remote worker sends it in `StartEffectRequest.body`
+  (proto field 8) and the leader checks it against `BodyRef`. The command hash already covers
+  `sha256(body)`, so a replay whose guest computes a different body is still a nondeterminism
+  error. The history API never showed request bodies.
+- **Compressed events.** `[0x80 | ver] ‖ codec ‖ varint(raw_len) ‖ packed`, where `packed`
+  compresses the bytes after the version byte: codec 1 = LZ4 block, 2 = Zstandard frame (both
+  pure Rust). Written for events of at least `[storage] journal_compression_min_bytes` (2048)
+  when compression saves at least 1/8. Decoders cap `raw_len` at 256 MiB and require the exact
+  length. Compression covers every copy of the event: the WAL, the `events` rows, snapshots,
+  backups and replication traffic.
+- **Lowest version.** The plain encoder writes codec 1 bytes for every event that has no v2
+  content, so only elided `EffectScheduled` events (and compressed events) carry version 2.
+  Partition apply encodes its own events (`TimerFired`, `SignalMatched`, ...) with the plain
+  encoder only, so every replica stores identical bytes regardless of node-local config.
+- **Gate.** Written only while every member advertises `event_codec_ver >= 2`
+  ([compat.md](compat.md#journal-event-codec-v2)).
+- **Retention defaults.** `[snapshots] keep = 1` and `bytes_threshold = 64 MiB` (were 2 and
+  256 MiB) and WAL segments of 64 MiB (were 250 MiB): the trim floor is the newest durable
+  snapshot, still never above it (SC4 unchanged).

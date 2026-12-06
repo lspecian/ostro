@@ -32,6 +32,17 @@
   `engine.activation_fuel` defaults to 100,000,000,000 (was 10,000,000,000) so payloads up to the
   4 MiB `max_payload_bytes` complete. Over-limit payloads fail with `limit_exceeded: payload_bytes`.
 
+### Storage footprint
+- Journal event codec v2: effect request bodies over 128 bytes are journaled as sha256 + length
+  (the body comes from the live or replaying guest, never from the journal), and large journal
+  events are compressed (zstd by default, pure Rust). Written only once every cluster member
+  reads codec v2; codec 1 data keeps decoding ([docs/compat.md](docs/compat.md#journal-event-codec-v2),
+  [docs/storage-format.md](docs/storage-format.md#20-journal-event-codec-v2)).
+- New `[storage]` section: node-wide fjall cache and memtable budgets split over partitions
+  (memtables are now bounded), 4 MiB memtables, 64 MiB WAL segments, codec v2 knobs.
+- Retention: `[snapshots] keep = 1`, `bytes = 64 MiB`, so the WAL is trimmed up to the newest
+  durable snapshot instead of the older of two.
+
 ### Embedded mode and ephemeral-disk nodes (Phase 15)
 - New crate `ostro-embedded`: link Ostro as a library (`Node`/`NodeBuilder`), durable runs from
   a local data directory with no external database. Public surface snapshot-checked in CI

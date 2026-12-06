@@ -198,7 +198,8 @@ and the WAL below the latest snapshot is trimmed.
 
 A rough budget: `runs per day × steps per run × bytes per step × retention days`, plus payloads,
 plus the snapshots kept (below), plus headroom for the WAL tail between snapshots
-(`[snapshots] bytes_threshold`, 256 MiB per partition at most before a snapshot is due).
+(`[snapshots] bytes_threshold`, 64 MiB per partition at most before a snapshot is due, plus up
+to one `[storage] wal_segment_bytes` segment that is not yet sealed).
 
 ### Audit disk
 
@@ -225,8 +226,27 @@ Each partition snapshots its state store so recovery replays only the WAL tail:
 | `[snapshots] enabled` | `true` | |
 | `[snapshots] interval` | `1h` | longest time between snapshots |
 | `[snapshots] min_interval` | `60s` | shortest time between snapshots |
-| `[snapshots] bytes_threshold` | 256 MiB | WAL bytes since the last snapshot that make one due |
-| `[snapshots] keep` | 2 | local snapshots kept per partition |
+| `[snapshots] bytes_threshold` | 64 MiB | WAL bytes since the last snapshot that make one due |
+| `[snapshots] keep` | 1 | local snapshots kept per partition; the WAL is trimmed up to the oldest kept one, so `keep = 2` keeps a fallback snapshot and about twice the WAL |
+
+### Storage footprint knobs (`[storage]`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `[storage] elide_request_bodies` | `true` | journal effect request bodies over 128 bytes as sha256 + length (journal codec v2); the body still reaches the sender from the live run, and replay recomputes it from the guest |
+| `[storage] journal_compression` | `zstd` | compression of large journal events: `zstd`, `lz4` or `none` (pure-Rust codecs) |
+| `[storage] journal_compression_min_bytes` | 2048 | smallest event that is compressed |
+| `[storage] cache_bytes` | 128 MiB | block cache of the node, split evenly over its partitions |
+| `[storage] write_buffer_bytes` | 256 MiB | memtable budget of the node, split evenly over its partitions; a partition past its share flushes |
+| `[storage] memtable_bytes` | 4 MiB | memtable size per keyspace (applies to newly created state stores) |
+| `[storage] wal_segment_bytes` | 64 MiB | WAL segment size; retention deletes only whole segments |
+
+Journal codec v2 (elision and compression) is written only once **every member** of the cluster
+advertises it, so a rolling upgrade from 1.0.0-rc.1 keeps writing the old codec until the last
+node runs the new binary ([compat.md](compat.md#journal-event-codec-v2)). Compression costs CPU
+on the effect-completion path: the pure-Rust zstd encoder compresses about 45-80 MB/s per core on
+JSON text (ratio about 1.9 on 10 KiB), lz4 about 550 MB/s (ratio about 1.5); decoding runs at
+170-290 MB/s (zstd) and 3-4 GB/s (lz4).
 
 **Bottomless backups** (`[backup] url`, S3-compatible or a local directory) continuously upload
 sealed WAL segments and snapshots, with a data-loss window under one second
