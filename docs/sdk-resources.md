@@ -231,13 +231,13 @@ Guidance:
 
 Fuel counts Wasm instructions of the guest **runtime**, so an interpreted language burns
 far more per workflow line. Fresh instance, one-step `hello`, against the default
-`engine.activation_fuel` of 10,000,000,000:
+`engine.activation_fuel` (10,000,000,000 when these were measured; 100,000,000,000 since the large-payload fix, see [limits.md](limits.md)):
 
 | | Python | QuickJS | StarlingMonkey |
 |---|---|---|---|
 | `describe` | ~120k | 302k | 2.48M |
 | `run(hello)` | 185k–417k | 778k | 2.54M |
 
-- All of these are far below 0.1% of the default activation fuel.
+- All of these are far below 0.1% of the default activation fuel (0.01% at the current default).
 - Step bodies are bounded separately by `step-options.fuel`. That bound must be chosen per
   language: the same logic costs far more fuel in an interpreter than as compiled Rust.

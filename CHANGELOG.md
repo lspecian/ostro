@@ -2,6 +2,13 @@
 
 ## Unreleased (1.1)
 
+### Large payloads
+- Fix: TypeScript workflows with step or run payloads above about 2 MB failed with
+  `fuel_exhausted`. The SDK's UTF-8 codec used per-byte JS loops (thousands of fuel per byte on
+  QuickJS); decode and the lone-surrogate scan now use native engine calls, and
+  `engine.activation_fuel` defaults to 100,000,000,000 (was 10,000,000,000) so payloads up to the
+  4 MiB `max_payload_bytes` complete. Over-limit payloads fail with `limit_exceeded: payload_bytes`.
+
 ### Embedded mode and ephemeral-disk nodes (Phase 15)
 - New crate `ostro-embedded`: link Ostro as a library (`Node`/`NodeBuilder`), durable runs from
   a local data directory with no external database. Public surface snapshot-checked in CI

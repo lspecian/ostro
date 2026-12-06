@@ -26,6 +26,21 @@ constant. Column 2 is an integer default, and its unit is in column 3.
 | `MAX_RESULT_WAIT_MS` | 60000 | milliseconds | no | API (result long-poll) | none: a longer wait is capped | n/a |
 | `MAX_RERUN_PREFIX_BYTES` | 3670016 | bytes (encoded rerun `StartRun`) | no | API (rerun, after offloading copied payloads over 1 KiB to blobs); the prefix is also capped at `max_history_events` events | 413 `payload_too_large`, `details{reason: rerun_prefix_too_large, limit, max, actual}` | n/a (start only) |
 
+## Payloads and fuel
+
+A payload up to `max_payload_bytes` (4 MiB) must complete with default settings. Guest fuel
+(`engine.activation_fuel`) bounds guest CPU, not data volume, but a guest runtime that copies
+payload bytes in interpreted code burns fuel per byte. In the TypeScript SDK (QuickJS) the
+UTF-8 encode and decode of a payload were per-byte JS loops costing thousands of fuel per
+byte, so a 3 MB result ended in `fuel_exhausted` (durable-bench size probe). The SDK now
+uses native `fromCharCode`, `decodeURIComponent` and `encodeURIComponent` fast paths: decode
+is about 8x cheaper. Encode still needs one JS copy loop (QuickJS has no native
+string-to-bytes call), about 2,000 fuel per byte. Measured with the default config: a 4 MiB
+step output plus a 4 MiB run result needs 20 to 40 billion fuel, so the default
+`activation_fuel` is 100,000,000,000 (about 10 s of guest CPU, inside the 60 s
+`activation_timeout`). A payload over `max_payload_bytes` fails with `limit_exceeded:
+payload_bytes`, not `fuel_exhausted`, up to tens of MiB of guest output.
+
 ## How a run past a limit behaves
 
 The engine checks the run limits each time the guest appends a new (live) event. Replayed

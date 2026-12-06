@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { INVALID_JSON, INVALID_STRING, InvalidStringError, NonRetryableError } from "../src/errors.ts";
 import { decodeJson, encodeJson, fromPayload, stringifyJson, toPayload } from "../src/json.ts";
 import { sha256, sha256Hex, toHex } from "../src/sha256.ts";
-import { checkString, decodeUtf8, encodeUtf8, isWellFormed, scanWellFormed } from "../src/utf8.ts";
+import { checkString, decodeUtf8, decodeUtf8Slow, encodeUtf8, encodeUtf8Slow, isWellFormed, scanWellFormed } from "../src/utf8.ts";
 
 const vectorsDir = fileURLToPath(new URL("../../../conformance/vectors/", import.meta.url));
 
@@ -139,4 +139,55 @@ test("json: conformance/vectors/json.json (cross-SDK vectors, 09-06)", (t) => {
     }
   }
   assert.ok(encode > 0 && decode > 0);
+});
+
+// Large-payload fast paths (native fromCharCode / decodeURIComponent / encodeURIComponent
+// instead of per-byte JS loops, which burn thousands of Wasm instructions per byte on
+// QuickJS) must agree with the reference loops and with TextEncoder/TextDecoder.
+function lcg(seed: number): () => number {
+  let x = seed >>> 0;
+  return () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    return x;
+  };
+}
+
+test("large utf8 fast paths match the reference codecs and TextEncoder/TextDecoder", () => {
+  const r = lcg(7);
+  const alphabet = ["a", "Z", " ", "é", "ü", "€", "߿", "😀", "\u{10ffff}", "\u0000"];
+  for (const len of [255, 256, 257, 4095, 4096, 4097, 20000]) {
+    let s = "";
+    while (s.length < len) s += alphabet[r() % alphabet.length];
+    const fast = encodeUtf8(s);
+    assert.deepEqual(fast, new TextEncoder().encode(s));
+    assert.deepEqual(fast, encodeUtf8Slow(s));
+    assert.equal(decodeUtf8(fast), s);
+    assert.equal(decodeUtf8Slow(fast), s);
+  }
+  // Pure ASCII and multi-byte runs straddling every chunk boundary offset.
+  for (let pad = 0; pad < 8; pad++) {
+    const s = "a".repeat(4094 + pad) + "😀€é".repeat(3000);
+    assert.equal(decodeUtf8(encodeUtf8(s)), s);
+  }
+});
+
+test("large malformed utf8 decodes exactly like the reference decoder", () => {
+  const r = lcg(99);
+  for (let round = 0; round < 40; round++) {
+    const n = 300 + (r() % 12000);
+    const bytes = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = r() % 8;
+      // Mostly valid text with sprinkled invalid bytes and truncated sequences.
+      bytes[i] = k < 4 ? 0x61 + (r() % 26) : k === 4 ? 0xc3 : k === 5 ? 0xa9 : k === 6 ? 0xf0 : r() & 0xff;
+    }
+    assert.equal(decodeUtf8(bytes), decodeUtf8Slow(bytes), `round ${round}`);
+  }
+});
+
+test("large strings with a lone surrogate are rejected by the fast encoder", () => {
+  const s = "x".repeat(5000) + "\uD800" + "y".repeat(5000);
+  assert.throws(() => encodeUtf8(s), (e: unknown) => e instanceof InvalidStringError && e.kind === INVALID_STRING);
+  assert.equal(scanWellFormed("😀".repeat(5000)), true);
+  assert.equal(scanWellFormed("😀".repeat(5000) + "\uDC00"), false);
 });
