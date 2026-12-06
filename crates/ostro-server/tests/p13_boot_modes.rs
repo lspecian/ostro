@@ -97,7 +97,7 @@ async fn crash_join(seed: &ServerHandle, j: &Joiner, crash: Crash) -> u64 {
             level_min: ostro_types::compat::LEVEL_MIN,
             level_max: ostro_types::compat::level_max(),
             wasmtime: String::new(),
-            event_codec_ver: 1,
+            event_codec_ver: u32::from(ostro_types::journal::EVENT_CODEC_VER),
             wit_lines: vec!["0.1".into()],
         },
         resume_node_id: joiner::read_marker(&j.data_dir).unwrap().map(|m| m.node_id),

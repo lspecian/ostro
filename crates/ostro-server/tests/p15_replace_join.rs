@@ -37,7 +37,7 @@ fn request(token: &str, cluster: &str, replace: bool) -> JoinRequest {
             level_min: ostro_types::compat::LEVEL_MIN,
             level_max: ostro_types::compat::level_max(),
             wasmtime: "w".into(),
-            event_codec_ver: 1,
+            event_codec_ver: u32::from(ostro_types::journal::EVENT_CODEC_VER),
             wit_lines: vec!["0.1".into()],
         },
         resume_node_id: None,

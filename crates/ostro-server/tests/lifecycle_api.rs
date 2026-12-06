@@ -462,7 +462,8 @@ async fn signal_1mib_payload_is_blob_offloaded() {
     let mut api = Api::new(&s, Tr::Rest).await;
     let id = start(&s, "signals", json!({"input": {"mode": "long_wait"}})).await;
     wait_parked(&s, &id).await;
-    let big = Value::String("s".repeat(MIB));
+    // Journal codec v2 compresses events: a repetitive 1 MiB string would stay inline.
+    let big = Value::String(common::incompressible(MIB));
     api.signal(&id, "x", big.clone(), None, false)
         .await
         .expect("signal");

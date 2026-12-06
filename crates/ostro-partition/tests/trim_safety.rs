@@ -312,8 +312,11 @@ async fn no_retention_before_the_barrier() {
 // ------------------------------------------------------------------- SC4 state machine
 
 /// Small WAL segments so retention has something to delete.
-fn sc4_cfg(dir: &Path, mode: StartMode) -> NodeConfig {
+/// `keep` local snapshots: 2 (the pre-footprint default) exercises the fallback to the
+/// older snapshot; 1 (the current default) trims up to the newest one.
+fn sc4_cfg(dir: &Path, mode: StartMode, keep: usize) -> NodeConfig {
     let mut cfg = base_cfg(dir, mode, inert());
+    cfg.snapshots.keep = keep;
     cfg.wal.enable_rotation = true;
     cfg.wal.rotation_size_bytes = 2 * 1024;
     cfg
@@ -361,7 +364,13 @@ fn usable_snapshot_exists(dir: &Path, start: Offset, leo: Offset) -> bool {
 
 /// Kill, optionally delete the state, check the reopened state against the model in Inspect
 /// mode, then reopen in Leader mode. `None` = the partition (rightly) needs `ostro restore`.
-async fn kill_and_reopen(node: Node, dir: &Path, delete_state: bool, step: usize) -> Option<Node> {
+async fn kill_and_reopen(
+    node: Node,
+    dir: &Path,
+    keep: usize,
+    delete_state: bool,
+    step: usize,
+) -> Option<Node> {
     let (applied, digest) = model(&node).await;
     let (start, leo) = {
         let h = node.handle(P0).expect("ready");
@@ -371,14 +380,14 @@ async fn kill_and_reopen(node: Node, dir: &Path, delete_state: bool, step: usize
     node.shutdown().await.expect("kill");
     if !delete_state {
         // The state survived: reopen directly (the digest check below is for rebuilds).
-        let node = open_cfg(sc4_cfg(dir, StartMode::Leader)).await;
+        let node = open_cfg(sc4_cfg(dir, StartMode::Leader, keep)).await;
         let h = node.handle(P0).expect("reopened");
         assert!(*h.machine().applied().borrow() > applied, "step {step}");
         check_sc4(&node, dir, &format!("step {step} (reopened)"));
         return Some(node);
     }
     std::fs::remove_dir_all(dir.join("state").join("p0000")).expect("rm state");
-    let inspect = open_cfg(sc4_cfg(dir, StartMode::Inspect)).await;
+    let inspect = open_cfg(sc4_cfg(dir, StartMode::Inspect, keep)).await;
     match &inspect.slots()[0] {
         PartitionSlot::Failed { reason, .. } => {
             assert!(
@@ -403,7 +412,7 @@ async fn kill_and_reopen(node: Node, dir: &Path, delete_state: bool, step: usize
     }
     check_sc4(&inspect, dir, &format!("step {step} (reopened)"));
     inspect.shutdown().await.expect("shutdown");
-    let node = open_cfg(sc4_cfg(dir, StartMode::Leader)).await;
+    let node = open_cfg(sc4_cfg(dir, StartMode::Leader, keep)).await;
     assert!(matches!(node.slots()[0], PartitionSlot::Ready(_)));
     Some(node)
 }
@@ -445,10 +454,10 @@ mod sc4_random {
         ]
     }
 
-    async fn run_ops(ops: Vec<Op>) {
+    async fn run_ops(ops: Vec<Op>, keep: usize) {
         let tmp = ostro_testkit::fs::tempdir();
         let dir = tmp.path();
-        let mut node = open_cfg(sc4_cfg(dir, StartMode::Leader)).await;
+        let mut node = open_cfg(sc4_cfg(dir, StartMode::Leader, keep)).await;
         for (step, op) in ops.into_iter().enumerate() {
             match op {
                 Op::Apply(n) => submit_n(&node, n).await,
@@ -461,7 +470,7 @@ mod sc4_random {
                 Op::CorruptNewest => corrupt_newest(dir),
                 Op::Kill | Op::KillDeleteState => {
                     let del = matches!(op, Op::KillDeleteState);
-                    match kill_and_reopen(node, dir, del, step).await {
+                    match kill_and_reopen(node, dir, keep, del, step).await {
                         Some(n) => node = n,
                         None => return,
                     }
@@ -470,7 +479,7 @@ mod sc4_random {
             check_sc4(&node, dir, &format!("step {step} ({op:?})"));
         }
         // Final: rebuild from snapshot + tail.
-        if let Some(n) = kill_and_reopen(node, dir, true, usize::MAX).await {
+        if let Some(n) = kill_and_reopen(node, dir, keep, true, usize::MAX).await {
             n.shutdown().await.expect("shutdown");
         }
     }
@@ -492,7 +501,19 @@ mod sc4_random {
                 .enable_all()
                 .build()
                 .expect("runtime");
-            rt.block_on(run_ops(ops));
+            rt.block_on(run_ops(ops, 2));
+        }
+
+        /// The same with `keep = 1` (the default since the storage footprint work): the trim
+        /// floor is the newest durable snapshot.
+        #[test]
+        fn sc4_random_snapshot_trim_kill_sequences_keep1(ops in prop::collection::vec(op(), 30)) {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime");
+            rt.block_on(run_ops(ops, 1));
         }
     }
 }
@@ -502,7 +523,7 @@ mod sc4_random {
 async fn sc4_trims_and_rebuilds() {
     let tmp = ostro_testkit::fs::tempdir();
     let dir = tmp.path();
-    let node = open_cfg(sc4_cfg(dir, StartMode::Leader)).await;
+    let node = open_cfg(sc4_cfg(dir, StartMode::Leader, 2)).await;
     for _ in 0..3 {
         submit_n(&node, 60).await;
         node.snapshot_now(P0).await.expect("snapshot").expect("new");
@@ -513,16 +534,52 @@ async fn sc4_trims_and_rebuilds() {
     assert_eq!(snaps.len(), 2, "keep = 2");
     assert!(start > Offset(0), "something was trimmed");
     assert!(start.0 <= snaps[0].0);
-    let node = kill_and_reopen(node, dir, true, 0).await.expect("reopen");
+    let node = kill_and_reopen(node, dir, 2, true, 0)
+        .await
+        .expect("reopen");
     assert_eq!(
         node.snapshot_installed(P0),
         None,
         "Leader reopen used the installed state"
     );
     corrupt_newest(dir);
-    let node = kill_and_reopen(node, dir, true, 1)
+    let node = kill_and_reopen(node, dir, 2, true, 1)
         .await
         .expect("falls back to the older snapshot");
+    node.shutdown().await.expect("shutdown");
+}
+
+/// `keep = 1` (the default): the WAL is trimmed up to the newest durable snapshot, and the
+/// state rebuilds from it plus the tail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sc4_keep1_trims_to_the_newest_snapshot() {
+    let tmp = ostro_testkit::fs::tempdir();
+    let dir = tmp.path();
+    let node = open_cfg(sc4_cfg(dir, StartMode::Leader, 1)).await;
+    let mut newest = Offset(0);
+    for _ in 0..3 {
+        submit_n(&node, 60).await;
+        newest = node
+            .snapshot_now(P0)
+            .await
+            .expect("snapshot")
+            .expect("new")
+            .applied_offset;
+    }
+    submit_n(&node, 60).await;
+    let start = node.retention_pass(P0).await.expect("pass");
+    let snaps = snapshot_files(dir);
+    assert_eq!(snaps.len(), 1, "keep = 1");
+    assert_eq!(snaps[0].0, newest.0);
+    assert!(start.0 <= newest.0, "never above the newest snapshot");
+    // Segments are 2 KiB here: everything below the last segment before the floor goes.
+    assert!(
+        start.0 > newest.0 / 2,
+        "trimmed up to near the newest snapshot: {start}"
+    );
+    let node = kill_and_reopen(node, dir, 1, true, 0)
+        .await
+        .expect("rebuilds from the newest snapshot");
     node.shutdown().await.expect("shutdown");
 }
 
@@ -538,7 +595,7 @@ mod failpoints {
         let _scenario = fail::FailScenario::setup();
         let tmp = ostro_testkit::fs::tempdir();
         let dir = tmp.path();
-        let node = open_cfg(sc4_cfg(dir, StartMode::Leader)).await;
+        let node = open_cfg(sc4_cfg(dir, StartMode::Leader, 2)).await;
         submit_n(&node, 60).await;
         let s1 = node.snapshot_now(P0).await.expect("snap").expect("new");
         submit_n(&node, 60).await;
@@ -562,7 +619,7 @@ mod failpoints {
             fail::remove(site);
         }
         check_sc4(&node, dir, site);
-        let node = kill_and_reopen(node, dir, false, 0)
+        let node = kill_and_reopen(node, dir, 2, false, 0)
             .await
             .expect("recoverable");
         // No leftovers from the interrupted write.
@@ -571,7 +628,7 @@ mod failpoints {
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.starts_with(".tmp-")), "{names:?}");
-        let node = kill_and_reopen(node, dir, true, 1)
+        let node = kill_and_reopen(node, dir, 2, true, 1)
             .await
             .expect("rebuild from snapshot + tail");
         // And the service keeps working.

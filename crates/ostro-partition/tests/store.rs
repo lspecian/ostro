@@ -63,7 +63,8 @@ fn defaults_and_tables() {
     let c = StoreConfig::default();
     assert_eq!(c.worker_threads, 1);
     assert_eq!(c.max_journaling_size, 64 << 20);
-    assert_eq!(c.max_memtable_size, 8 << 20);
+    assert_eq!(c.max_memtable_size, 4 << 20);
+    assert_eq!(c.write_buffer_size, Some(16 << 20));
     assert_eq!(c.cache_size, 16 << 20);
     assert_eq!(
         state_dir(Path::new("/data"), PartitionId(7)),

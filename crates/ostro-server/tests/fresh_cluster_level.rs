@@ -55,7 +55,7 @@ fn version(lo: u32, hi: u32) -> NodeVersionDto {
         level_min: lo,
         level_max: hi,
         wasmtime: "w".into(),
-        event_codec_ver: 1,
+        event_codec_ver: u32::from(ostro_types::journal::EVENT_CODEC_VER),
         wit_lines: vec!["0.1".into()],
     }
 }

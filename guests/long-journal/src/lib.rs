@@ -43,8 +43,20 @@ fn tick(i: u32) -> Result<u64, StepError> {
 }
 
 #[step]
+/// `n` pseudo-random alphanumerics (deterministic): incompressible enough that a big
+/// result stays big under journal compression (codec v2), so size-driven paths (blob
+/// offload, paging, rerun envelope fitting) keep being exercised.
 fn big(n: u64) -> Result<String, StepError> {
-    Ok("x".repeat(usize::try_from(n).unwrap_or(0)))
+    const ALNUM: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    Ok((0..usize::try_from(n).unwrap_or(0))
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from(ALNUM[(x % 62) as usize])
+        })
+        .collect())
 }
 
 #[workflow(name = "long-journal", version = 1)]

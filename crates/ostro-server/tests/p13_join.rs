@@ -37,7 +37,7 @@ fn version(lo: u32, hi: u32) -> NodeVersionDto {
         level_min: lo,
         level_max: hi,
         wasmtime: "w".into(),
-        event_codec_ver: 1,
+        event_codec_ver: u32::from(ostro_types::journal::EVENT_CODEC_VER),
         wit_lines: vec!["0.1".into()],
     }
 }
@@ -233,6 +233,15 @@ async fn every_refusal_path() {
     assert_eq!(
         (st, reason(&v).as_deref()),
         (412, Some("level_mismatch")),
+        "{v}"
+    );
+    // Journal codec v2 is in use (every member reads it): a codec-1 joiner is refused.
+    let mut r = request(&t.token, None);
+    r.node_version.event_codec_ver = 1;
+    let (st, v) = raw_join(&seed, &r).await;
+    assert_eq!(
+        (st, reason(&v).as_deref()),
+        (412, Some("event_codec_mismatch")),
         "{v}"
     );
     // A CSR that is not a CSR.

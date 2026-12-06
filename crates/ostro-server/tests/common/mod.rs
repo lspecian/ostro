@@ -830,6 +830,22 @@ impl TestServer {
     }
 }
 
+/// `n` deterministic pseudo-random alphanumerics. Journal codec v2 compresses events, so a
+/// test that needs a payload to stay large on disk (blob offload, paging) uses this instead
+/// of a repeated character.
+pub fn incompressible(n: usize) -> String {
+    const ALNUM: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from(ALNUM[(x % 62) as usize])
+        })
+        .collect()
+}
+
 /// Resident set size of this process in bytes (`VmRSS` of `/proc/self/status`); `None`
 /// off Linux.
 pub fn rss_bytes() -> Option<u64> {

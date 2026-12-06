@@ -118,7 +118,10 @@ async fn hello_credits_and_heartbeat_leases() {
     assert_eq!(hello.proto_version, PROTO_VERSION);
     assert_eq!(hello.ostro_version, ostro_worker::OSTRO_VERSION);
     assert_eq!(hello.wasmtime_version, ostro_worker::WASMTIME_VERSION);
-    assert_eq!(hello.event_codec_ver, 1);
+    assert_eq!(
+        hello.event_codec_ver,
+        u32::from(ostro_types::journal::EVENT_CODEC_VER)
+    );
     assert_eq!(hello.wit_packages, vec!["ostro:runtime@0.1.0".to_string()]);
     assert_eq!(hello.labels.get("zone").map(String::as_str), Some("a"));
     assert_eq!(hello.slots, 2);

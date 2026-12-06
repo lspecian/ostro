@@ -563,7 +563,15 @@ async fn large_outcome_blob() {
     assert_eq!(*kind, EventKind::EffectCompleted as u32);
     match &payload.kind {
         Some(Kind::Blob(b)) => assert!(b.len > N as u64, "blob len {}", b.len),
-        other => panic!("EffectCompleted row is not a blob: {other:?}"),
+        // Journal codec v2: `x` * N compresses far below the inline limit, so the event
+        // stays inline (compressed) when codec v2 is in use.
+        Some(Kind::Inline(b))
+            if ostro_types::journal::codec_v2_permitted()
+                && b[0] & ostro_types::journal::COMPRESSED_FLAG != 0 =>
+        {
+            assert!(b.len() < N / 10, "compressed inline len {}", b.len());
+        }
+        other => panic!("EffectCompleted row is neither a blob nor compressed: {other:?}"),
     }
     let Some(Ok(OpOutput::Http(h))) = effect_outcome(&j, ops[0]) else {
         panic!("no http outcome:\n{}", dump_journal(&j));

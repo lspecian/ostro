@@ -718,8 +718,9 @@ async fn fetch_authz_is_lease_scoped() {
     .await;
     let module_bytes = vec![0x5a; 200 * 1024];
     let module = rig.put_blob(&module_bytes);
-    // 300 KiB input: RunStarted is a blob row.
-    let big = format!("{{\"x\":\"{}\"}}", "y".repeat(300 * 1024));
+    // 400 KiB input: RunStarted is a blob row (compressed, still over 256 KiB).
+    // Incompressible: journal codec v2 would compress repeated characters below the limit.
+    let big = format!("{{\"x\":\"{}\"}}", common::incompressible(400 * 1024));
     let run_a = rig.start_run(&module, big.as_bytes()).await;
     let mut job_a = rig.next_job().await;
     assert_eq!(job_a.job.run, run_a);

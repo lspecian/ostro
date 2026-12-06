@@ -133,7 +133,10 @@ async fn long_journal_runs_within_the_frame_limit() {
     let ws = ServerWorkers::new(Arc::clone(s.h().p7())).await;
     let _w = ws.spawn("w1", 1, &[]).await;
     // A 3 MiB JSON string (the signal input).
-    let big_input = Value::String("i".repeat(usize::try_from(3 * MIB - 16).expect("len")));
+    // Incompressible: journal codec v2 would shrink repeated characters to a few chunks.
+    let big_input = Value::String(common::incompressible(
+        usize::try_from(3 * MIB - 16).expect("len"),
+    ));
     let a = run_one(&s, &sha, "default", &big_input).await;
     let b = run_one(&s, &sha, "wq", &big_input).await;
     for r in [&a, &b] {

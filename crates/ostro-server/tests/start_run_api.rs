@@ -366,7 +366,9 @@ async fn api_start_journals_run_started_at_seq_zero() {
     let mut s = TestServer::start_with(ServerOpts::default(), |c| c.executor.slots = 0).await;
     s.wait_ready(Duration::from_secs(5)).await;
     let sha = deploy(&s, "sdk-basic").await; // exports sdk-echo too
-    let big = "x".repeat(300 * 1024);
+    // Journal codec v2 compresses events: repeated `x`s would make the encoded RunStarted
+    // small enough to stay inline.
+    let big = common::incompressible(400 * 1024);
     for (input, offloaded) in [(json!({"n": 1}), false), (json!({ "big": big }), true)] {
         let blobs_before = blob_count(&s);
         let (st, body) = start(&s, "sdk-echo", json!({ "input": input })).await;
