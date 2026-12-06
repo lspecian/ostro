@@ -659,7 +659,74 @@ fn ryw_through_handoffs_and_reassignment(c: &mut InProcCluster) -> BoxFuture<'_,
         }
         no_unexpected(&rep)?;
         verdict("ryw_through_handoffs_and_reassignment", &checker, &mut rep)?;
-        reassign_oracles(c, &[]).await
+        let dbg_before = {
+            let l = meta_leader(c).unwrap_or(1);
+            let d = super::placement::support::read_dump(c, l);
+            (0..c.spec().partitions)
+                .map(|p| crate::oracle::la_rule::meta_leaders(PartitionId(p), &d.entries))
+                .collect::<Vec<_>>()
+        };
+        let t_or = Instant::now();
+        let wall0 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        println!("DIAG oracle start wall_ms {wall0}");
+        // Failure-only diagnostics (user-approved 2026-12-06): the check logic is unchanged.
+        let r = reassign_oracles(c, &[]).await;
+        if r.is_err() {
+            println!("DIAG oracle failed after {:?}", t_or.elapsed());
+            pause(Duration::from_secs(2)).await;
+            let l = meta_leader(c).unwrap_or(1);
+            let d = super::placement::support::read_dump(c, l);
+            for p in 0..c.spec().partitions {
+                let now = crate::oracle::la_rule::meta_leaders(PartitionId(p), &d.entries);
+                println!(
+                    "DIAG p{p} before-oracle {:?} after {:?} snapshot {:?}",
+                    dbg_before[usize::from(p)],
+                    now,
+                    crate::oracle::la_rule::snapshot_leader(PartitionId(p), &d.snapshot_state)
+                );
+            }
+            for e in &d.entries {
+                if let ostro_meta::MetaCommand::ElectLeader {
+                    partition,
+                    epoch,
+                    leader,
+                    info,
+                    ..
+                } = &e.command
+                {
+                    println!(
+                        "DIAG elect p{partition} e{epoch} -> {leader} reason {} prev {} at_ms {} result {:?}",
+                        info.reason, info.prev_leader, info.elected_at_ms, e.applied_result
+                    );
+                }
+                if let ostro_meta::MetaCommand::AlterReplicas {
+                    partition,
+                    epoch,
+                    replicas,
+                    ..
+                } = &e.command
+                {
+                    println!(
+                        "DIAG alter_replicas p{partition} e{epoch} {replicas:?} result {:?}",
+                        e.applied_result
+                    );
+                }
+            }
+            let n4 = c.node_disk(4);
+            if let Ok(scan) = scan_partition(&n4, PartitionId(0)) {
+                let mut last = None;
+                for rec in &scan.records {
+                    if last != Some(rec.epoch) {
+                        last = Some(rec.epoch);
+                        println!("DIAG n4 p0 epoch {} at {}", rec.epoch.0, rec.base.0);
+                    }
+                }
+            }
+        }
+        r
     })
 }
 
