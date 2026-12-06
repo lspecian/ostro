@@ -331,3 +331,36 @@ async fn dev_clock_with_time_skipping_when_supported() {
     assert!(s.skipped_ms >= 3_600_000, "{s:?}");
     assert!(s.offset_ms >= t.offset_ms + 3_600_000, "{s:?} vs {t:?}");
 }
+
+/// `result_once` (the `ostro run --wait` / `ostro result` long-poll) sends the bearer token like
+/// every other call; it used the raw HTTP client and got 401 on token-auth clusters.
+#[tokio::test]
+async fn result_long_poll_sends_the_bearer() {
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let s2 = Arc::clone(&seen);
+    let app = Router::new().fallback(move |req: Request| {
+        let s2 = Arc::clone(&s2);
+        async move {
+            s2.lock().unwrap_or_else(|e| e.into_inner()).push(
+                req.headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
+            );
+            axum::Json(json!({}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let c = ostro_client::Client::new(&format!("http://{addr}"), Duration::from_secs(5))
+        .expect("client")
+        .with_bearer(Some("tok-123"));
+    let _ = c.result_once("r", Duration::from_millis(10), false).await;
+    let got = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(got, vec![Some("Bearer tok-123".to_owned())]);
+}

@@ -378,9 +378,9 @@ impl Client {
         if follow {
             q.push(("follow_continuations", "true".to_owned()));
         }
+        // `request` carries the bearer; the long-poll needs the wait on top of the timeout.
         let rb = self
-            .http
-            .get(self.url(&["v1", "runs", run_id, "result"], &q))
+            .request(Method::GET, self.url(&["v1", "runs", run_id, "result"], &q))
             .timeout(self.timeout + wait);
         self.send(rb).await
     }
