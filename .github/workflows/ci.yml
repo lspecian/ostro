@@ -131,9 +131,9 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    # the gnu leg (all extra legs) takes ~2h15 since Phase 15; a hung test still fails the job
+    # the gnu leg's long tail lives in `test-extended`; a hung test still fails the job
     # instead of holding the runner for the 6 h default (run 45109168904's aarch64 leg hung 2h50m)
-    timeout-minutes: 180
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -468,19 +468,127 @@ jobs:
           bash scripts/check-embedded-api.sh
           bash scripts/check-embedded-api.sh --self-test
           bash scripts/build-embedded-example.sh
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Drop finished test binaries + disk use (before failpoint suites)
-        # target/debug reaches ~78G after the legs above, mostly test executables nothing
-        # below reuses (the feature builds relink their own); cargo rebuilds any it needs.
+      - if: always() && matrix.name == 'linux-x86_64-gnu'
+        name: Disk use (end of job)
+        run: bash scripts/ci-disk.sh 'end of job'
+      - if: matrix.os == 'macos-15'
+        name: cargo build --release (ostro) + build-info
         run: |
-          # test executables are target/debug/build/<pkg>/<hash>/out/<name>-<hash> on this
-          # toolchain (target/debug/deps on older ones); build scripts are kept
-          find target/debug -type f -perm -u+x ! -name 'build-script-*' ! -name '*.so' \
-            -regextype posix-extended -regex '.*/(out|deps)/[A-Za-z0-9_]+-[0-9a-f]{16}' -delete || true
-          rm -rf target/debug/incremental
-          bash scripts/ci-disk.sh 'before failpoint suites'
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Failpoint suites
+          cargo build --release --locked -p ostro
+          info="$(target/release/ostro build-info)"
+          echo "$info"
+          grep -q 'allocator=mimalloc' <<<"$info"
+
+
+  test-extended:
+    name: test extended (linux-x86_64-gnu)
+    # The gnu leg's long tail (failpoint suites, mutant matrices, tier C, campaign smoke) split
+    # out of `test` (run 47587517349 hit the 180 min cap): the two jobs now run in parallel.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      T: x86_64-unknown-linux-gnu
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    # postgres:17 + mysql:8.4: the failpoint suites include the sql_pg / sql_mysql / fx_sql_crash
+    # legs, which SKIP without them (same specs as the `test` job).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ostro-ci-pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        # TLS: 8.4 generates its own certificates at first start (ssl-mode=REQUIRED works).
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ostro-ci-pw
+          MYSQL_DATABASE: ostro
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -postro-ci-pw"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - if: runner.os == 'Linux'
+        name: Free runner disk space
+        # The hosted Ubuntu image has ~14 GB free; the workspace's debug test build plus the
+        # extra gnu-leg builds (failpoints, release campaign, guests) ran it out of space
+        # ("No space left on device" from rustc and the runner itself). Drop preinstalled
+        # SDKs this workflow never uses.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift \
+            /opt/az /usr/share/miniconda /usr/local/graalvm /usr/local/share/chromium \
+            /opt/microsoft /usr/lib/google-cloud-sdk /usr/local/julia* /usr/local/share/boost
+          docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain (rust-toolchain.toml) + target
+        run: |
+          rustup toolchain install
+          rustup target add "$T"
+          rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: extended-${{ env.T }}
+      - name: Drop the restored toolchain test cache
+        # target/ostro-toolchains-test (the shared cache of the ostro-build toolchain tests:
+        # uv + managed CPython + the componentize-py venv, wasi-sdk, zig, node) lives under
+        # target/, so rust-cache saves and restores it, but not intact: a restore once
+        # brought back a managed CPython without its _sysconfigdata_ file and no venv .ok,
+        # and every Python build test failed in `uv venv`. Always start it fresh.
+        run: rm -rf target/ostro-toolchains-test
+
+      - name: Start SeaweedFS (shared Phase 6/8 S3 test spec)
+        # 06-DECISIONS "Shared S3 test spec" (canonical for Phases 6 and 8; added by 08-03;
+        # backend = SeaweedFS, Apache-2.0, per user direction 2026-11-20). `weed mini` is a
+        # single-container S3 server on :8333; a docker-run step because service containers
+        # cannot pass the `mini` command. Image pin: 4.54 is GitHub's latest release; if the
+        # pull fails, fall back to the newest release tag confirmed on Docker Hub.
+        # Exports the OSTRO_TEST_S3_* env to the later steps of this leg only.
+        run: |
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=ostro -e AWS_SECRET_ACCESS_KEY=ostroseaweed -e S3_BUCKET=ostro-test \
+            chrislusf/seaweedfs:4.54 mini -dir=/data
+          s3() { curl -s --aws-sigv4 "aws:amz:us-east-1:s3" --user ostro:ostroseaweed "$@"; }
+          # readiness: the bucket answers a signed HEAD with 200 (S3_BUCKET creates it)
+          ready=0
+          for _ in $(seq 1 60); do
+            if s3 -f -o /dev/null -I http://127.0.0.1:8333/ostro-test; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then
+            # S3 is up but S3_BUCKET did not create the bucket: create it via the S3 API
+            s3 -o /dev/null -X PUT http://127.0.0.1:8333/ostro-test || true
+          fi
+          s3 -f -o /dev/null -I http://127.0.0.1:8333/ostro-test || { docker logs seaweedfs; exit 1; }
+          {
+            echo "OSTRO_TEST_S3_URL=http://127.0.0.1:8333"
+            echo "OSTRO_TEST_S3_ACCESS_KEY=ostro"
+            echo "OSTRO_TEST_S3_SECRET_KEY=ostroseaweed"
+            echo "OSTRO_TEST_S3_BUCKET=ostro-test"
+          } >> "$GITHUB_ENV"
+      - name: Export Phase 6 DB service URLs
+        # 06-18: the postgres / mysql service containers above (healthy before the first
+        # step). Same variable names as scripts/ci-local.sh; this leg only, so the other
+        # legs keep SKIPping the DB legs.
+        run: |
+          {
+            echo "OSTRO_TEST_PG_URL=postgres://postgres:ostro-ci-pw@127.0.0.1:5432/postgres"
+            echo "OSTRO_TEST_MYSQL_URL=mysql://root:ostro-ci-pw@127.0.0.1:3306/ostro?ssl-mode=REQUIRED"
+          } >> "$GITHUB_ENV"
+      - name: Disk use (before failpoint suites)
+        run: bash scripts/ci-disk.sh 'before failpoint suites'
+      - name: Failpoint suites
         # keep in sync with FAILPOINT_CRATES in scripts/ci-local.sh (same commands, same
         # order; ci-local's "failpoint list sync" step checks it)
         env:
@@ -513,11 +621,9 @@ jobs:
           cargo test -p ostro-server --features failpoints --test audit_journal --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test audit_log --locked -- --test-threads=1
           cargo test -p ostro-server --features failpoints --test p14_test_hooks --locked -- --test-threads=1
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Disk use (after failpoint suites)
+      - name: Disk use (after failpoint suites)
         run: bash scripts/ci-disk.sh 'after failpoint suites'
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Replication mutant matrix
+      - name: Replication mutant matrix
         # keep in sync with check_repl_mutants in scripts/ci-local.sh (12-18): every
         # tier-B mutant must bite (>= 11) and none may be skipped as pending
         run: |
@@ -526,8 +632,7 @@ jobs:
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
           test "$(grep -c 'FAILED as expected' <<<"$out")" -ge 11
           ! grep -q 'SKIP (pending)' <<<"$out"
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Phase 13 mutant matrix
+      - name: Phase 13 mutant matrix
         # keep in sync with check_p13_mutants in scripts/ci-local.sh (13-18, 14-33): all nine
         # Phase 13 mutants must bite and none may be skipped
         run: |
@@ -536,8 +641,7 @@ jobs:
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
           test "$(grep -c 'FAILED as expected' <<<"$out")" -ge 9
           ! grep -q 'SKIP' <<<"$out"
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: WIT fixture lines (13-07, ENG-10)
+      - name: WIT fixture lines (13-07, ENG-10)
         # keep in sync with check_wit_next_fixture in scripts/ci-local.sh: the 0.1.N and 0.2
         # fixture WIT lines (incl. tests/linker_set) test and lint clean
         run: |
@@ -545,8 +649,7 @@ jobs:
           grep -E '^test result|Running' <<<"$out" || true
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"
           cargo clippy -p ostro-engine --features wit-next-fixture --all-targets --locked -- -D warnings
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Phase 13 tier C (multi-process)
+      - name: Phase 13 tier C (multi-process)
         # keep in sync with check_p13_tier_c in scripts/ci-local.sh (13-19): real `ostro`
         # failpoint processes; the >= 10,000-fault gate campaign is run by hand.
         env:
@@ -558,8 +661,7 @@ jobs:
           for t in process_promotion process_rolling_upgrade process_ryw process_downgrade process_shutdown upgrade_from_prev cluster_campaign_p13; do
             cargo test --release -p ostro-repl-conformance --features failpoints --locked --test "$t" -- --ignored --test-threads=1 --nocapture
           done
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Phase 7 failpoint legs + manifests
+      - name: Phase 7 failpoint legs + manifests
         # keep in sync with check_phase7 in scripts/ci-local.sh (07-22): the SIGSTOP zombie
         # and the 100-run QA-03 chaos smoke need the failpoint `ostro` binary; the other
         # Phase 7 spawned suites run in the cargo test step above.
@@ -568,8 +670,7 @@ jobs:
           echo "$out"
           test "$(grep -Ec 'test result: ok\. [1-9][0-9]* passed' <<<"$out")" -eq 2
           bash deploy/check-manifests.sh
-      - if: matrix.name == 'linux-x86_64-gnu'
-        name: Server campaign smoke (20 kills)
+      - name: Server campaign smoke (20 kills)
         # QA-01 whole-server kill campaign (plan 05-19) from a freshly wiped state dir; keep
         # in sync with check_campaign_smoke in scripts/ci-local.sh
         env:
@@ -579,16 +680,9 @@ jobs:
           rm -rf target/campaign-smoke
           cargo test --release -p ostro-crashtest --features failpoints --test server_campaign --locked -- --ignored --nocapture campaign
           cargo test --release -p ostro-crashtest --features failpoints --test server_campaign --locked -- --ignored --nocapture report
-      - if: always() && matrix.name == 'linux-x86_64-gnu'
+      - if: always()
         name: Disk use (end of job)
         run: bash scripts/ci-disk.sh 'end of job'
-      - if: matrix.os == 'macos-15'
-        name: cargo build --release (ostro) + build-info
-        run: |
-          cargo build --release --locked -p ostro
-          info="$(target/release/ostro build-info)"
-          echo "$info"
-          grep -q 'allocator=mimalloc' <<<"$info"
 
   # ---------------------------------------------------------------------------------
   # Optional Phase 7 jobs (07-22): manual `workflow_dispatch` only, never on push/PR.
@@ -914,7 +1008,7 @@ jobs:
     # every toolchain hermetically. scripts/clean-machine.sh fails any language above
     # 600 s. The local approximation is `clean_machine local_all` (ci-local gate-only list).
     name: clean machine (SC1)
-    needs: [test]
+    needs: [test, test-extended]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
