@@ -158,6 +158,7 @@ impl Default for FakeConfig {
                     ..Default::default()
                 }),
                 members: Vec::new(),
+                journal_codec_ver: 0,
             },
             go_away: None,
             corrupt_blobs: false,

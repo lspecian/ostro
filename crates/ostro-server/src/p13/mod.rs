@@ -485,12 +485,72 @@ impl P13Services {
     }
 }
 
+/// Whether every active member advertises a journal event codec of at least 2 (a member
+/// without a `NodeVersion` report counts as codec 1). Codec v2 events (elided request
+/// bodies, compressed events) are written only while this holds: a node that can only read
+/// codec v1 must never see them (storage-format §14.6 rule 1; this is the gate instead of a
+/// feature level, see `docs/compat.md`).
+pub fn journal_codec_v2_ready(state: &ostro_meta::MetaState) -> bool {
+    use ostro_meta::ext::{MEMBER_REMOVED, get_member_state, get_node_version};
+    let mut any = false;
+    for m in state.members() {
+        let removed =
+            matches!(get_member_state(&m.value.ext), Ok(Some(st)) if st.state == MEMBER_REMOVED);
+        if removed {
+            continue;
+        }
+        any = true;
+        let codec = get_node_version(&m.value.ext)
+            .ok()
+            .flatten()
+            .map_or(1, |v| v.event_codec_ver);
+        if codec < 2 {
+            return false;
+        }
+    }
+    any
+}
+
+/// Keep [`ostro_types::journal::set_codec_v2_permitted`] equal to
+/// [`journal_codec_v2_ready`] on every applied meta change.
+fn start_journal_codec_gate(meta: Arc<MetaHandle>, stop: CancellationToken) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut applied = meta.view().subscribe();
+        let mut last = None;
+        loop {
+            let ready = meta.view().read(journal_codec_v2_ready);
+            ostro_types::journal::set_codec_v2_permitted(ready);
+            if last != Some(ready) {
+                info!(
+                    permitted = ready,
+                    "journal event codec v2 (elided request bodies, compression) {}",
+                    if ready {
+                        "enabled"
+                    } else {
+                        "disabled: a member reads codec v1 only"
+                    }
+                );
+                last = Some(ready);
+            }
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                r = applied.changed() => if r.is_err() { return },
+            }
+        }
+    })
+}
+
 /// Start the Phase 13 background tasks (every one runs on every node and acts only where
 /// its rule says, e.g. as meta leader).
 pub async fn start(ctx: Arc<P13Ctx>) -> P13Services {
     let stop = CancellationToken::new();
     let c = &ctx.cfg.cluster;
     let mut tasks = Vec::new();
+    // Journal event codec v2 gate (every member must read it before anyone writes it).
+    tasks.push(start_journal_codec_gate(
+        Arc::clone(&ctx.meta),
+        stop.clone(),
+    ));
     // 13-04: NodeVersion advertisement, auto-finalizer, running fence.
     // The one injectable clock (Phase 10 F5) reaches both.
     tasks.push(ostro_cluster::compat::start_advertiser_with(

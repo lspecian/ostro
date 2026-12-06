@@ -516,6 +516,7 @@ fn effect_event(seq: u64, url: &str) -> Event {
                 idempotency_key: Some("k-1".into()),
                 redact: vec!["Authorization".into()],
             }),
+            elided_body: None,
         }),
     }
 }
@@ -540,6 +541,7 @@ fn start_effect(
             })
             .collect(),
         http_retry: None,
+        body: None,
     }
 }
 

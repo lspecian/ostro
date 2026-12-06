@@ -70,6 +70,9 @@ pub const REASON_MEMBER_ALIVE: &str = "member_alive";
 pub const REASON_MEMBER_ACTIVE: &str = "member_active";
 /// `details.reason` when the joiner's level range does not contain the finalized level.
 pub const REASON_LEVEL_MISMATCH: &str = "level_mismatch";
+/// `details.reason` when the joiner reads only journal event codec v1 while every member
+/// already writes codec v2.
+pub const REASON_CODEC_MISMATCH: &str = "event_codec_mismatch";
 
 const TOKEN_ID_CHARS: usize = 10;
 const SECRET_CHARS: usize = 32;
@@ -677,6 +680,18 @@ pub async fn handle_join(ctx: &P13Ctx, r: JoinRequest) -> Result<JoinResponse, A
         ))
         .with_details(serde_json::json!({
             "reason": REASON_LEVEL_MISMATCH, "finalized": finalized, "level_min": lo, "level_max": hi,
+        })));
+    }
+    // Journal codec v2 may already be in the logs once every member reads it: a codec-v1
+    // joiner could not decode them.
+    if r.node_version.event_codec_ver < 2 && ctx.meta.view().read(super::journal_codec_v2_ready) {
+        return Err(ApiError::precondition_failed(format!(
+            "the joining binary reads journal event codec {} but the cluster writes codec 2; \
+             use a matching Ostro version",
+            r.node_version.event_codec_ver
+        ))
+        .with_details(serde_json::json!({
+            "reason": REASON_CODEC_MISMATCH, "event_codec_ver": r.node_version.event_codec_ver,
         })));
     }
     let ca = cluster_ca(ctx).await?;

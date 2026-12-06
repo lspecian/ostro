@@ -235,3 +235,26 @@ bite. CI requires all eight to turn their scenarios red (`OSTRO_P13_REQUIRE_ALL=
 `reassign::mutant::raise_min_insync_early`, `route::mutant::serve_without_lease`,
 `gc::mutant::single_scan`, `migrate::mutant::skip_seq_check`. `OSTRO_P13_MUTANT=<name>` runs
 one row locally.
+
+## Journal event codec v2
+
+Journal event codec v2 (`EVENT_CODEC_VER = 2`, storage footprint work before 1.0) adds two
+forms of journal event bytes ([storage-format.md](storage-format.md#20-journal-event-codec-v2)):
+`EffectScheduled` with an elided request body (sha256 + length instead of the bytes) and
+compressed events. Every binary with codec 2 reads codec 1 and 2; an rc.1 binary reads only
+codec 1.
+
+It is gated on the members, not on a feature level: a node writes codec v2 only while **every
+non-removed member advertises `event_codec_ver >= 2`** in its `NodeVersion` (ext 96; a member
+without a report counts as 1). `p13::journal_codec_v2_ready` evaluates this on every applied meta
+change and sets the process-wide permission; remote workers get it in `Welcome.journal_codec_ver`
+at session start (they already need `event_codec_ver` equal to the server's). Partition apply
+always writes codec 1 bytes itself, so replicas never diverge.
+
+- **Rolling upgrade from rc.1:** nothing changes until the last node runs codec 2, then new
+  events use v2. Old events stay codec 1 and keep decoding.
+- **Joining:** once codec v2 is in use, a joiner that reads only codec 1 is refused with 412
+  `event_codec_mismatch`.
+- **Downgrade:** after codec v2 was written, going back to a codec-1 binary is not supported (its
+  engine cannot decode the newer events). Keep one rc.1 node running if you need to keep the
+  option open; codec v2 then stays off.

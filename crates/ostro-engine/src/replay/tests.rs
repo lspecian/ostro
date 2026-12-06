@@ -98,6 +98,7 @@ fn body_for(kind: CommandKind, hash: CommandHash) -> EventBody {
                 idempotency_key: None,
                 redact: vec![],
             }),
+            elided_body: None,
         }),
         CommandKind::Sql => EventBody::EffectScheduled(EffectScheduled {
             meta,
@@ -107,6 +108,7 @@ fn body_for(kind: CommandKind, hash: CommandHash) -> EventBody {
                 params: vec![],
                 exactly_once: false,
             }),
+            elided_body: None,
         }),
         CommandKind::Object => EventBody::EffectScheduled(EffectScheduled {
             meta,
@@ -116,6 +118,7 @@ fn body_for(kind: CommandKind, hash: CommandHash) -> EventBody {
                 key: "k".into(),
                 body: None,
             }),
+            elided_body: None,
         }),
         CommandKind::Sleep | CommandKind::SleepUntil => EventBody::TimerStarted(TimerStarted {
             meta,

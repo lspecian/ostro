@@ -23,6 +23,9 @@ crc32c.workspace = true
 xxhash-rust.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
+# Journal event compression (codec v2): pure Rust (zstd-sys / lz4-sys are forbidden).
+ruzstd.workspace = true
+lz4_flex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

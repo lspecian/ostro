@@ -463,6 +463,7 @@ mod tests {
                 key: "k".into(),
                 body: None,
             }),
+            elided_body: None,
         })
     }
 

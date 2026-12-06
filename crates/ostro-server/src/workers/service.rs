@@ -851,6 +851,11 @@ impl SvcState {
                 max_frame_bytes: self.max_frame,
                 limits: Some(self.limits),
                 members: self.welcome_members(),
+                journal_codec_ver: if ostro_types::journal::codec_v2_permitted() {
+                    2
+                } else {
+                    1
+                },
             }),
         );
         let reason = loop {

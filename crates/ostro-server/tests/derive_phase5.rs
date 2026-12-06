@@ -119,6 +119,7 @@ fn effect() -> EventBody {
             idempotency_key: None,
             redact: vec![],
         }),
+        elided_body: None,
     })
 }
 

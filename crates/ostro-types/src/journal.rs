@@ -18,6 +18,21 @@
 //! [`decode_event`] rejects unknown kinds, unknown versions, truncated input and trailing
 //! bytes; it never skips anything.
 //!
+//! # Event codec v2 (storage footprint, pre-1.0)
+//!
+//! - `EffectScheduled` gained a trailing `elided_body: Option<BodyRef>`. Request bodies over
+//!   [`INLINE_REQUEST_BODY_MAX`] are journaled as their sha256 and length; the body always
+//!   comes from the guest's re-issued request (F1), and remote workers send it with
+//!   `StartEffect` (checked against the digest). The command hash already covers
+//!   `sha256(body)`, so nondeterminism detection is unchanged.
+//! - Compressed events: `[ver | COMPRESSED_FLAG] ‖ codec ‖ varint(raw_len) ‖ packed` where
+//!   `packed` compresses the bytes after the version byte ([`CODEC_ZSTD`], [`CODEC_LZ4`]).
+//!   [`encode_event`] compresses per the process [`JournalWriteConfig`];
+//!   [`encode_event_plain`] (partition apply, golden vectors) never does.
+//! - The plain encoder writes the lowest version that represents the event: only an
+//!   `EffectScheduled` with an elided body is written as v2, so every other event keeps its
+//!   exact v1 bytes. [`decode_event`] reads v1 and v2, plain or compressed.
+//!
 //! # Recorded-result codec (v1, [`RESULT_CODEC_VER`])
 //!
 //! [`encode_result`] stores `postcard(value)` with `codec_ver = RESULT_CODEC_VER`; used for
@@ -102,8 +117,28 @@ use sha2::{Digest, Sha256};
 pub const HASH_VER: u8 = 1;
 /// Version of the codec used for [`RecordedResult`] bytes.
 pub const RESULT_CODEC_VER: u8 = 1;
-/// Version of the journal event codec.
-pub const EVENT_CODEC_VER: u8 = 1;
+/// Version of the journal event codec this node writes and reads (it also reads v1).
+///
+/// v2 (storage footprint, pre-1.0): `EffectScheduled` gained `elided_body` (the request
+/// body is journaled as [`BodyRef`] instead of its bytes) and event bytes may be compressed
+/// ([`COMPRESSED_FLAG`]). Every other kind's v2 layout equals v1, and [`encode_event_plain`]
+/// writes the **lowest** version that represents the event, so events without an elided
+/// body keep their exact v1 bytes.
+pub const EVENT_CODEC_VER: u8 = 2;
+/// The first event codec version (frozen at Phase 5); still read and still written for
+/// every event without v2 content.
+pub const EVENT_CODEC_V1: u8 = 1;
+/// Set on the version byte of a compressed event: `[ver | 0x80] ‖ codec u8 ‖
+/// varint(raw_len) ‖ compressed(postcard((ts, payload)))`. `ver` is the codec version of
+/// the decompressed bytes (always [`EVENT_CODEC_VER`]).
+pub const COMPRESSED_FLAG: u8 = 0x80;
+/// Request bodies longer than this are journaled as a [`BodyRef`] (digest and length)
+/// instead of their bytes ([`elide_request_body`]). Shorter bodies stay inline: a
+/// `BodyRef` costs about 35 bytes.
+pub const INLINE_REQUEST_BODY_MAX: usize = 128;
+/// Upper bound on the decompressed size of one event (a corrupt or hostile length prefix
+/// can never make a decoder allocate more).
+pub const MAX_DECOMPRESSED_EVENT: usize = 256 << 20;
 
 /// Operation id allocated deterministically by the guest's effect calls.
 pub type OpId = u64;
@@ -384,7 +419,237 @@ pub struct TimerStarted {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectScheduled {
     pub meta: CommandMeta,
+    /// The journaled copy of the request (redacted header values; body `None` when
+    /// `elided_body` is set).
     pub request: EffectRequest,
+    /// Codec v2: the HTTP/object request body was not journaled; this is its digest and
+    /// length. The body itself always comes from the guest's (re-)issued request (F1); the
+    /// command hash covers `sha256(body)`, so replay still detects a changed body.
+    pub elided_body: Option<BodyRef>,
+}
+
+/// Codec v1 layout of [`EffectScheduled`] (decode only).
+#[derive(Deserialize)]
+struct EffectScheduledV1 {
+    meta: CommandMeta,
+    request: EffectRequest,
+}
+
+/// Digest and length of a request body that was not journaled (codec v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BodyRef {
+    pub len: u64,
+    pub sha256: [u8; 32],
+}
+
+impl BodyRef {
+    /// The reference of `body`.
+    pub fn of(body: &[u8]) -> Self {
+        Self {
+            len: body.len() as u64,
+            sha256: sha256(body),
+        }
+    }
+
+    /// Whether `body` is the referenced body.
+    pub fn matches(&self, body: &[u8]) -> bool {
+        body.len() as u64 == self.len && sha256(body) == self.sha256
+    }
+}
+
+fn request_body_mut(req: &mut EffectRequest) -> Option<&mut Option<Vec<u8>>> {
+    match req {
+        EffectRequest::Http(r) => Some(&mut r.body),
+        EffectRequest::Object(r) => Some(&mut r.body),
+        EffectRequest::Sql(_) => None,
+    }
+}
+
+/// The HTTP/object body of `req` (`None` for SQL or no body).
+pub fn request_body(req: &EffectRequest) -> Option<&[u8]> {
+    match req {
+        EffectRequest::Http(r) => r.body.as_deref(),
+        EffectRequest::Object(r) => r.body.as_deref(),
+        EffectRequest::Sql(_) => None,
+    }
+}
+
+/// Whether the journaled copy of `req` elides its body under `cfg`: its HTTP/object body is
+/// longer than [`INLINE_REQUEST_BODY_MAX`] and [`JournalWriteConfig::elide_request_bodies`]
+/// is on.
+pub fn elides_body_with(req: &EffectRequest, cfg: &JournalWriteConfig) -> bool {
+    cfg.elide_request_bodies && request_body(req).is_some_and(|b| b.len() > INLINE_REQUEST_BODY_MAX)
+}
+
+/// Turn `req` into its journaled form under the process [`effective_write_config`]: when the
+/// body is elided it is removed and its [`BodyRef`] returned (the caller stores it in
+/// [`EffectScheduled::elided_body`]).
+pub fn elide_request_body(req: &mut EffectRequest) -> Option<BodyRef> {
+    elide_request_body_with(req, &effective_write_config())
+}
+
+/// [`elide_request_body`] under an explicit `cfg`.
+pub fn elide_request_body_with(
+    req: &mut EffectRequest,
+    cfg: &JournalWriteConfig,
+) -> Option<BodyRef> {
+    if !elides_body_with(req, cfg) {
+        return None;
+    }
+    let body = request_body_mut(req)?.take()?;
+    Some(BodyRef::of(&body))
+}
+
+/// The full request of a journaled `EffectScheduled` given the body supplied by the guest's
+/// live request (remote workers send it with `StartEffect`). Without an elided body the
+/// journaled request is returned as is and `body` is ignored; with one, `body` must match
+/// the journaled digest and length.
+pub fn restore_request_body(
+    journaled: &EffectRequest,
+    elided: Option<&BodyRef>,
+    body: Option<&[u8]>,
+) -> Result<EffectRequest, String> {
+    let mut out = journaled.clone();
+    let Some(r) = elided else {
+        return Ok(out);
+    };
+    let Some(b) = body else {
+        return Err("the journaled request body was elided and no body was supplied".into());
+    };
+    if !r.matches(b) {
+        return Err(format!(
+            "the supplied request body ({} bytes) does not match the journaled digest ({} bytes)",
+            b.len(),
+            r.len
+        ));
+    }
+    match request_body_mut(&mut out) {
+        Some(slot) => *slot = Some(b.to_vec()),
+        None => return Err("an SQL request has no body to restore".into()),
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Journal write configuration (process-wide)
+// ---------------------------------------------------------------------------
+
+/// Compression of large journal events ([`encode_event`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JournalCompression {
+    /// Never compress (events stay readable by a v1-only node unless a body is elided).
+    None,
+    /// LZ4 block (pure Rust `lz4_flex`): about 10x faster than zstd, lower ratio.
+    Lz4,
+    /// Zstandard (pure Rust `ruzstd`, its fastest level): best ratio.
+    Zstd,
+}
+
+impl JournalCompression {
+    fn codec(self) -> Option<u8> {
+        match self {
+            Self::None => None,
+            Self::Lz4 => Some(CODEC_LZ4),
+            Self::Zstd => Some(CODEC_ZSTD),
+        }
+    }
+}
+
+/// How this process writes new journal events. Readers accept every form regardless.
+///
+/// Process-wide (set once at start-up by the server from `[storage]`, see
+/// [`set_write_config`]). It takes effect only while codec v2 is permitted
+/// ([`set_codec_v2_permitted`]: every cluster member advertises `event_codec_ver >= 2`,
+/// storage-format §14.6 rule 1); until then every event is
+/// written in codec v1. Partition apply never consults it: events encoded inside apply use
+/// [`encode_event_plain`], so every replica stores identical bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JournalWriteConfig {
+    /// Journal effect request bodies longer than [`INLINE_REQUEST_BODY_MAX`] as a
+    /// [`BodyRef`] (codec v2). Default on.
+    pub elide_request_bodies: bool,
+    /// Compression of event bytes of at least `compress_min_bytes`. Default zstd.
+    pub compression: JournalCompression,
+    /// Smallest encoded event that is compressed. Default 2048 (below that the measured
+    /// ratio of JSON text is under 1.2).
+    pub compress_min_bytes: usize,
+}
+
+impl Default for JournalWriteConfig {
+    fn default() -> Self {
+        Self {
+            elide_request_bodies: true,
+            compression: JournalCompression::Zstd,
+            compress_min_bytes: 2048,
+        }
+    }
+}
+
+/// `elide | compression << 1 | (compress_min_bytes << 8)`; `u64::MAX` = unset (default).
+static WRITE_CONFIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn pack_write_config(c: JournalWriteConfig) -> u64 {
+    let comp: u64 = match c.compression {
+        JournalCompression::None => 0,
+        JournalCompression::Lz4 => 1,
+        JournalCompression::Zstd => 2,
+    };
+    let min = (c.compress_min_bytes as u64).min(u64::MAX >> 9);
+    u64::from(c.elide_request_bodies) | (comp << 1) | (min << 8)
+}
+
+fn unpack_write_config(v: u64) -> JournalWriteConfig {
+    if v == u64::MAX {
+        return JournalWriteConfig::default();
+    }
+    JournalWriteConfig {
+        elide_request_bodies: v & 1 == 1,
+        compression: match (v >> 1) & 0x7f {
+            0 => JournalCompression::None,
+            1 => JournalCompression::Lz4,
+            _ => JournalCompression::Zstd,
+        },
+        compress_min_bytes: (v >> 8) as usize,
+    }
+}
+
+/// Set the process-wide [`JournalWriteConfig`] (server start-up).
+pub fn set_write_config(c: JournalWriteConfig) {
+    WRITE_CONFIG.store(pack_write_config(c), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The process-wide [`JournalWriteConfig`] (as configured; see [`effective_write_config`]).
+pub fn write_config() -> JournalWriteConfig {
+    unpack_write_config(WRITE_CONFIG.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+static CODEC_V2_PERMITTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Permit (or stop) writing codec v2 events in this process. The server sets it when every
+/// cluster member advertises `event_codec_ver >= 2` (`p13::journal_codec_v2_ready`); a remote
+/// worker from its session's `Welcome.journal_codec_ver`. Default `false`: codec v1 only.
+pub fn set_codec_v2_permitted(on: bool) {
+    CODEC_V2_PERMITTED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this process may write codec v2 events ([`set_codec_v2_permitted`]).
+pub fn codec_v2_permitted() -> bool {
+    CODEC_V2_PERMITTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The [`JournalWriteConfig`] in effect: [`write_config`] while codec v2 is permitted, else
+/// no elision and no compression (codec v1 bytes).
+pub fn effective_write_config() -> JournalWriteConfig {
+    if codec_v2_permitted() {
+        write_config()
+    } else {
+        JournalWriteConfig {
+            elide_request_bodies: false,
+            compression: JournalCompression::None,
+            compress_min_bytes: usize::MAX,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -872,53 +1137,176 @@ fn postcard_exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CodecError> {
     Ok(v)
 }
 
-/// Encode an event as `(kind, bytes)`; see the module docs for the layout.
+/// Compression codec byte: LZ4 block.
+pub const CODEC_LZ4: u8 = 1;
+/// Compression codec byte: Zstandard frame.
+pub const CODEC_ZSTD: u8 = 2;
+
+/// Encode an event as `(kind, bytes)` for the log: [`encode_event_plain`], then compressed
+/// per the process [`effective_write_config`] when the bytes are at least
+/// `compress_min_bytes` long and compression saves at least 1/8.
+///
+/// Deterministic for a given binary and config. Partition apply must use
+/// [`encode_event_plain`] instead (its output may not depend on node-local config).
 pub fn encode_event(ev: &Event) -> (u32, Vec<u8>) {
-    fn enc<T: Serialize>(ts: u64, p: &T) -> Vec<u8> {
-        let mut out = vec![EVENT_CODEC_VER];
+    encode_event_with(ev, &effective_write_config())
+}
+
+/// [`encode_event`] under an explicit `cfg`.
+pub fn encode_event_with(ev: &Event, cfg: &JournalWriteConfig) -> (u32, Vec<u8>) {
+    let (kind, plain) = encode_event_plain(ev);
+    match cfg.compression.codec() {
+        Some(codec) if plain.len() >= cfg.compress_min_bytes.max(64) => {
+            (kind, compress_event_bytes(&plain, codec).unwrap_or(plain))
+        }
+        _ => (kind, plain),
+    }
+}
+
+/// `plain` (an uncompressed encoded event) compressed with `codec`, or `None` when that
+/// saves less than 1/8 of the bytes.
+pub fn compress_event_bytes(plain: &[u8], codec: u8) -> Option<Vec<u8>> {
+    let (&ver, body) = plain.split_first()?;
+    if ver & COMPRESSED_FLAG != 0 {
+        return None;
+    }
+    let packed = match codec {
+        CODEC_LZ4 => lz4_flex::block::compress(body),
+        CODEC_ZSTD => {
+            ruzstd::encoding::compress_to_vec(body, ruzstd::encoding::CompressionLevel::Fastest)
+        }
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(packed.len() + 12);
+    // Compressed events are always written at the current version (v1 is never compressed).
+    out.push(EVENT_CODEC_VER | COMPRESSED_FLAG);
+    out.push(codec);
+    let mut n = body.len() as u64;
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+    out.extend_from_slice(&packed);
+    (out.len() + out.len() / 8 <= plain.len()).then_some(out)
+}
+
+/// Encode an event uncompressed: `[ver] ‖ postcard((ts_nanos, payload))`, `ver` the lowest
+/// codec version that represents the event ([`EVENT_CODEC_V1`] unless an
+/// `EffectScheduled` has an elided body).
+pub fn encode_event_plain(ev: &Event) -> (u32, Vec<u8>) {
+    fn enc<T: Serialize>(ver: u8, ts: u64, p: &T) -> Vec<u8> {
+        let mut out = vec![ver];
         out.extend_from_slice(&postcard_bytes(&(ts, p)));
         out
     }
+    let v1 = EVENT_CODEC_V1;
     let ts = ev.ts_nanos;
     let bytes = match &ev.body {
-        EventBody::RunStarted(p) => enc(ts, p),
-        EventBody::StepCompleted(p) => enc(ts, p),
-        EventBody::TimerStarted(p) => enc(ts, p),
-        EventBody::EffectScheduled(p) => enc(ts, p),
-        EventBody::SignalWaitStarted(p) => enc(ts, p),
-        EventBody::ChildStarted(p) => enc(ts, p),
-        EventBody::AwaitTokenCreated(p) => enc(ts, p),
-        EventBody::OpCancelled(p) => enc(ts, p),
-        EventBody::WaitResolved(p) => enc(ts, p),
-        EventBody::PatchMarker(p) => enc(ts, p),
-        EventBody::StatusPublished(p) => enc(ts, p),
-        EventBody::RunCompleted(p) => enc(ts, p),
-        EventBody::RunFailed(p) => enc(ts, p),
-        EventBody::RunContinuedAsNew(p) => enc(ts, p),
-        EventBody::TimerFired(p) => enc(ts, p),
-        EventBody::EffectCompleted(p) => enc(ts, p),
-        EventBody::SignalReceived(p) => enc(ts, p),
-        EventBody::ChildCompleted(p) => enc(ts, p),
-        EventBody::TokenCompleted(p) => enc(ts, p),
-        EventBody::CancelRequested(p) => enc(ts, p),
-        EventBody::StepAttemptFailed(p) => enc(ts, p),
-        EventBody::WaitTimedOut(p) => enc(ts, p),
-        EventBody::RunTerminated(p) => enc(ts, p),
-        EventBody::SignalPayload(p) => enc(ts, p),
-        EventBody::SignalMatched(p) => enc(ts, p),
+        EventBody::RunStarted(p) => enc(v1, ts, p),
+        EventBody::StepCompleted(p) => enc(v1, ts, p),
+        EventBody::TimerStarted(p) => enc(v1, ts, p),
+        EventBody::EffectScheduled(p) => match p.elided_body {
+            // The v1 layout is the v2 layout minus the trailing `elided_body` option.
+            None => enc(v1, ts, &(&p.meta, &p.request)),
+            Some(_) => enc(EVENT_CODEC_VER, ts, p),
+        },
+        EventBody::SignalWaitStarted(p) => enc(v1, ts, p),
+        EventBody::ChildStarted(p) => enc(v1, ts, p),
+        EventBody::AwaitTokenCreated(p) => enc(v1, ts, p),
+        EventBody::OpCancelled(p) => enc(v1, ts, p),
+        EventBody::WaitResolved(p) => enc(v1, ts, p),
+        EventBody::PatchMarker(p) => enc(v1, ts, p),
+        EventBody::StatusPublished(p) => enc(v1, ts, p),
+        EventBody::RunCompleted(p) => enc(v1, ts, p),
+        EventBody::RunFailed(p) => enc(v1, ts, p),
+        EventBody::RunContinuedAsNew(p) => enc(v1, ts, p),
+        EventBody::TimerFired(p) => enc(v1, ts, p),
+        EventBody::EffectCompleted(p) => enc(v1, ts, p),
+        EventBody::SignalReceived(p) => enc(v1, ts, p),
+        EventBody::ChildCompleted(p) => enc(v1, ts, p),
+        EventBody::TokenCompleted(p) => enc(v1, ts, p),
+        EventBody::CancelRequested(p) => enc(v1, ts, p),
+        EventBody::StepAttemptFailed(p) => enc(v1, ts, p),
+        EventBody::WaitTimedOut(p) => enc(v1, ts, p),
+        EventBody::RunTerminated(p) => enc(v1, ts, p),
+        EventBody::SignalPayload(p) => enc(v1, ts, p),
+        EventBody::SignalMatched(p) => enc(v1, ts, p),
     };
     (ev.body.kind().code(), bytes)
 }
 
-/// Decode an event stored as `(seq, kind, bytes)`.
+/// Decompress the body of a compressed event (`rest` = the bytes after the version byte).
+fn decompress_event_body(rest: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let bad = |m: &str| CodecError::Malformed(format!("compressed event: {m}"));
+    let (&codec, mut rest) = rest.split_first().ok_or_else(|| bad("no codec byte"))?;
+    let mut raw_len: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        let (&b, r) = rest.split_first().ok_or_else(|| bad("truncated length"))?;
+        rest = r;
+        if shift > 56 {
+            return Err(bad("length varint too long"));
+        }
+        raw_len |= u64::from(b & 0x7f) << shift;
+        shift += 7;
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    let raw_len = usize::try_from(raw_len)
+        .ok()
+        .filter(|n| *n <= MAX_DECOMPRESSED_EVENT)
+        .ok_or_else(|| bad("decompressed length over the limit"))?;
+    let out = match codec {
+        CODEC_LZ4 => {
+            lz4_flex::block::decompress(rest, raw_len).map_err(|e| bad(&format!("lz4: {e}")))?
+        }
+        CODEC_ZSTD => {
+            use std::io::Read as _;
+            let dec = ruzstd::decoding::StreamingDecoder::new(rest)
+                .map_err(|e| bad(&format!("zstd: {e}")))?;
+            let mut out = Vec::with_capacity(raw_len);
+            // One byte past `raw_len` detects an overlong frame without decoding it all.
+            dec.take(raw_len as u64 + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| bad(&format!("zstd: {e}")))?;
+            out
+        }
+        c => return Err(bad(&format!("unknown codec {c}"))),
+    };
+    if out.len() != raw_len {
+        return Err(bad(&format!(
+            "decompressed {} bytes, header says {raw_len}",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
+/// Decode an event stored as `(seq, kind, bytes)`: codec v1 or v2, plain or compressed.
 pub fn decode_event(seq: u64, kind: u32, bytes: &[u8]) -> Result<Event, CodecError> {
     let k = EventKind::from_code(kind).ok_or(CodecError::UnknownKind(kind))?;
-    let (&ver, rest) = bytes
+    let (&tag, rest) = bytes
         .split_first()
         .ok_or_else(|| CodecError::Malformed("empty event bytes".into()))?;
-    if ver != EVENT_CODEC_VER {
-        return Err(CodecError::UnsupportedVersion(ver));
+    let ver = tag & !COMPRESSED_FLAG;
+    if !(EVENT_CODEC_V1..=EVENT_CODEC_VER).contains(&ver)
+        || (tag & COMPRESSED_FLAG != 0 && ver == EVENT_CODEC_V1)
+    {
+        return Err(CodecError::UnsupportedVersion(tag));
     }
+    let owned;
+    let rest = if tag & COMPRESSED_FLAG != 0 {
+        owned = decompress_event_body(rest)?;
+        &owned[..]
+    } else {
+        rest
+    };
     fn dec<T: DeserializeOwned>(
         rest: &[u8],
         wrap: fn(T) -> EventBody,
@@ -930,6 +1318,13 @@ pub fn decode_event(seq: u64, kind: u32, bytes: &[u8]) -> Result<Event, CodecErr
         EventKind::RunStarted => dec(rest, EventBody::RunStarted),
         EventKind::StepCompleted => dec(rest, EventBody::StepCompleted),
         EventKind::TimerStarted => dec(rest, EventBody::TimerStarted),
+        EventKind::EffectScheduled if ver == EVENT_CODEC_V1 => dec(rest, |p: EffectScheduledV1| {
+            EventBody::EffectScheduled(EffectScheduled {
+                meta: p.meta,
+                request: p.request,
+                elided_body: None,
+            })
+        }),
         EventKind::EffectScheduled => dec(rest, EventBody::EffectScheduled),
         EventKind::SignalWaitStarted => dec(rest, EventBody::SignalWaitStarted),
         EventKind::ChildStarted => dec(rest, EventBody::ChildStarted),
@@ -1255,6 +1650,7 @@ mod tests {
                         key: "k".into(),
                         body: None,
                     }),
+                    elided_body: None,
                 }),
                 EventKind::EffectScheduled,
             ),
@@ -1509,5 +1905,270 @@ mod tests {
         })
         .summary();
         assert_eq!(s, "step \"charge\"");
+    }
+
+    // ---- codec v2 (storage footprint) ----
+
+    fn big_http(body_len: usize) -> HttpRequest {
+        HttpRequest {
+            method: "POST".into(),
+            url: "https://api.example.com/v1/chat".into(),
+            headers: vec![Header {
+                name: "Authorization".into(),
+                value: "[redacted]".into(),
+            }],
+            body: Some((0..body_len).map(|i| b"abcdefgh "[i % 9]).collect()),
+            timeout_ms: None,
+            idempotency_key: None,
+            redact: vec!["authorization".into()],
+        }
+    }
+
+    #[test]
+    fn elision_keeps_small_bodies_and_refs_large_ones() {
+        let on = JournalWriteConfig::default();
+        let mut small = EffectRequest::Http(big_http(INLINE_REQUEST_BODY_MAX));
+        assert_eq!(elide_request_body_with(&mut small, &on), None);
+        assert_eq!(
+            request_body(&small).map(<[u8]>::len),
+            Some(INLINE_REQUEST_BODY_MAX)
+        );
+
+        let live = EffectRequest::Http(big_http(10_000));
+        // Off (or codec v2 not permitted): nothing is elided.
+        let mut j = live.clone();
+        let off = JournalWriteConfig {
+            elide_request_bodies: false,
+            ..on
+        };
+        assert_eq!(elide_request_body_with(&mut j, &off), None);
+        assert_eq!(j, live);
+        let r = elide_request_body_with(&mut j, &on).expect("elided");
+        assert_eq!(r.len, 10_000);
+        assert_eq!(request_body(&j), None);
+        assert!(r.matches(request_body(&live).unwrap()));
+        // The command hash is computed over the live request and covers the body digest.
+        assert_ne!(
+            command_hash(HASH_VER, &command_args(&live)).unwrap(),
+            command_hash(HASH_VER, &command_args(&j)).unwrap()
+        );
+        // SQL has no body.
+        let mut sql = EffectRequest::Sql(SqlRequest {
+            connection: "db".into(),
+            statement: "select 1".into(),
+            params: vec![SqlValue::Bytea(vec![0; 1000])],
+            exactly_once: false,
+        });
+        assert_eq!(elide_request_body_with(&mut sql, &on), None);
+    }
+
+    #[test]
+    fn restore_checks_the_digest() {
+        let live = EffectRequest::Http(big_http(5_000));
+        let mut j = live.clone();
+        let r = elide_request_body_with(&mut j, &JournalWriteConfig::default()).unwrap();
+        let body = request_body(&live).unwrap();
+        assert_eq!(
+            restore_request_body(&j, Some(&r), Some(body)).unwrap(),
+            live
+        );
+        assert!(restore_request_body(&j, Some(&r), None).is_err());
+        let mut other = body.to_vec();
+        other[0] ^= 1;
+        assert!(restore_request_body(&j, Some(&r), Some(&other)).is_err());
+        assert!(restore_request_body(&j, Some(&r), Some(&body[1..])).is_err());
+        // Nothing elided: the journal copy wins, a supplied body is ignored.
+        assert_eq!(restore_request_body(&live, None, Some(b"x")).unwrap(), live);
+    }
+
+    fn elided_event() -> Event {
+        let mut req = EffectRequest::Http(big_http(4_000));
+        let elided_body = elide_request_body_with(&mut req, &JournalWriteConfig::default());
+        Event {
+            seq: 3,
+            ts_nanos: 1_700_000_000_000_000_003,
+            body: EventBody::EffectScheduled(EffectScheduled {
+                meta: meta(),
+                request: req,
+                elided_body,
+            }),
+        }
+    }
+
+    #[test]
+    fn elided_effect_scheduled_is_v2_and_pinned() {
+        let ev = elided_event();
+        let (kind, bytes) = encode_event_plain(&ev);
+        assert_eq!(kind, EventKind::EffectScheduled.code());
+        assert_eq!(bytes[0], EVENT_CODEC_VER);
+        assert_eq!(decode_event(3, kind, &bytes).unwrap(), ev);
+        // v2 layout = v1 layout ‖ Some(BodyRef): the v1 prefix decodes as the same request.
+        let mut v1 = ev.clone();
+        let EventBody::EffectScheduled(e) = &mut v1.body else {
+            unreachable!()
+        };
+        let r = e.elided_body.take().unwrap();
+        let (_, v1_bytes) = encode_event_plain(&v1);
+        assert_eq!(v1_bytes[0], EVENT_CODEC_V1);
+        assert_eq!(&bytes[1..v1_bytes.len()], &v1_bytes[1..]);
+        let mut tail = vec![1u8, 0xa0, 0x1f]; // Some, varint(4000)
+        tail.extend_from_slice(&r.sha256);
+        assert_eq!(&bytes[v1_bytes.len()..], &tail[..]);
+        // A v1-tagged event never carries the v2 tail.
+        let mut wrong = bytes.clone();
+        wrong[0] = EVENT_CODEC_V1;
+        assert!(matches!(
+            decode_event(3, kind, &wrong),
+            Err(CodecError::Malformed(_))
+        ));
+    }
+
+    fn big_step(n: usize) -> Event {
+        let text: Vec<u8> = (0..n)
+            .map(|i| b"lorem ipsum dolor sit amet "[i % 27])
+            .collect();
+        Event {
+            seq: 9,
+            ts_nanos: 77,
+            body: EventBody::StepCompleted(StepCompleted {
+                meta: meta(),
+                name: "llm".into(),
+                outcome: encode_result(&Ok::<Payload, Failure>(Payload {
+                    content_type: "application/json".into(),
+                    data: text,
+                })),
+                fuel_used: 1,
+            }),
+        }
+    }
+
+    #[test]
+    fn compressed_events_roundtrip_with_both_codecs() {
+        for ev in [big_step(30_000), elided_event()] {
+            let (kind, plain) = encode_event_plain(&ev);
+            for codec in [CODEC_ZSTD, CODEC_LZ4] {
+                let Some(c) = compress_event_bytes(&plain, codec) else {
+                    // The elided event is small and barely compressible.
+                    assert!(plain.len() < 2048);
+                    continue;
+                };
+                assert_eq!(c[0], EVENT_CODEC_VER | COMPRESSED_FLAG);
+                assert_eq!(c[1], codec);
+                assert!(c.len() < plain.len() / 4, "{} vs {}", c.len(), plain.len());
+                assert_eq!(decode_event(ev.seq, kind, &c).unwrap(), ev);
+                // Deterministic.
+                assert_eq!(compress_event_bytes(&plain, codec).unwrap(), c);
+                // Never double-compressed.
+                assert_eq!(compress_event_bytes(&c, codec), None);
+            }
+        }
+    }
+
+    #[test]
+    fn encode_event_compresses_large_events_only() {
+        // Codec v2 not permitted (the process default): plain v1 bytes, whatever the size.
+        assert!(!codec_v2_permitted());
+        let big = big_step(10_000);
+        assert_eq!(encode_event(&big), encode_event_plain(&big));
+        assert_eq!(
+            effective_write_config().compression,
+            JournalCompression::None
+        );
+        // The default write config (zstd from 2 KiB).
+        let cfg = JournalWriteConfig::default();
+        let small = big_step(100);
+        let (k, b) = encode_event_with(&small, &cfg);
+        assert_eq!((k, b.clone()), encode_event_plain(&small));
+        assert_eq!(b[0], EVENT_CODEC_V1);
+        let (k, b) = encode_event_with(&big, &cfg);
+        assert_eq!(b[0], EVENT_CODEC_VER | COMPRESSED_FLAG);
+        assert_eq!(b[1], CODEC_ZSTD);
+        assert_eq!(decode_event(9, k, &b).unwrap(), big);
+        // Incompressible bytes stay plain.
+        let mut x = 0x1234_5678_9abc_def0u64;
+        let noise: Vec<u8> = (0..10_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let ev = Event {
+            seq: 1,
+            ts_nanos: 1,
+            body: EventBody::SignalPayload(SignalPayload {
+                name: "n".into(),
+                payload: Payload {
+                    content_type: "application/octet-stream".into(),
+                    data: noise,
+                },
+            }),
+        };
+        assert_eq!(encode_event_with(&ev, &cfg), encode_event_plain(&ev));
+    }
+
+    #[test]
+    fn corrupt_compressed_events_are_errors() {
+        let ev = big_step(20_000);
+        let (kind, plain) = encode_event_plain(&ev);
+        for codec in [CODEC_ZSTD, CODEC_LZ4] {
+            let c = compress_event_bytes(&plain, codec).unwrap();
+            // A v1 tag with the flag is never written.
+            let mut b = c.clone();
+            b[0] = EVENT_CODEC_V1 | COMPRESSED_FLAG;
+            assert_eq!(
+                decode_event(9, kind, &b),
+                Err(CodecError::UnsupportedVersion(
+                    EVENT_CODEC_V1 | COMPRESSED_FLAG
+                ))
+            );
+            // Unknown codec.
+            let mut b = c.clone();
+            b[1] = 9;
+            assert!(matches!(
+                decode_event(9, kind, &b),
+                Err(CodecError::Malformed(_))
+            ));
+            // Wrong raw length (one more than the real one): detected, not trusted.
+            let mut b = c.clone();
+            b[2] = b[2].wrapping_add(1);
+            assert!(decode_event(9, kind, &b).is_err());
+            // Truncated stream.
+            assert!(decode_event(9, kind, &c[..c.len() - 5]).is_err());
+            // A huge claimed length is refused before allocating.
+            let mut b = vec![c[0], codec];
+            b.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x7f]);
+            b.extend_from_slice(&c[5..]);
+            assert!(matches!(
+                decode_event(9, kind, &b),
+                Err(CodecError::Malformed(_))
+            ));
+        }
+        // Unknown future version.
+        assert_eq!(
+            decode_event(9, kind, &[3, 0]),
+            Err(CodecError::UnsupportedVersion(3))
+        );
+    }
+
+    #[test]
+    fn write_config_packing_roundtrips() {
+        assert_eq!(unpack_write_config(u64::MAX), JournalWriteConfig::default());
+        for c in [
+            JournalWriteConfig::default(),
+            JournalWriteConfig {
+                elide_request_bodies: false,
+                compression: JournalCompression::Lz4,
+                compress_min_bytes: 4096,
+            },
+            JournalWriteConfig {
+                elide_request_bodies: true,
+                compression: JournalCompression::None,
+                compress_min_bytes: 0,
+            },
+        ] {
+            assert_eq!(unpack_write_config(pack_write_config(c)), c);
+        }
     }
 }

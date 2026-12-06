@@ -849,6 +849,7 @@ mod tests {
                     idempotency_key: None,
                     redact: vec![],
                 }),
+                elided_body: None,
             }))
         };
         assert_eq!(
@@ -869,6 +870,7 @@ mod tests {
                 idempotency_key: None,
                 redact: vec![],
             }),
+            elided_body: None,
         })
     }
 
@@ -882,6 +884,7 @@ mod tests {
                 params: vec![],
                 exactly_once: false,
             }),
+            elided_body: None,
         });
         let d = intents(
             &[ev(4, 1_000_001, http_effect()), ev(5, 2_000_000, sql)],

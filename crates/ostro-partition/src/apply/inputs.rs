@@ -23,7 +23,7 @@
 
 use bytes::Bytes;
 use ostro_types::command::JournalEvent;
-use ostro_types::journal::{Event, EventBody, EventKind, encode_event};
+use ostro_types::journal::{Event, EventBody, EventKind, encode_event_plain};
 use ostro_types::{PayloadRef, RunId};
 
 use super::inbound::make_ready;
@@ -43,7 +43,9 @@ pub(crate) fn journal_input(
     actions: &mut Vec<Action>,
 ) -> Result<u64, StoreError> {
     let seq = rec.next_seq;
-    let (kind, bytes) = encode_event(&Event {
+    // Plain (never compressed): apply runs on every replica and its output may not depend
+    // on the node-local journal write config.
+    let (kind, bytes) = encode_event_plain(&Event {
         seq,
         ts_nanos: ts_ms.saturating_mul(1_000_000),
         body,

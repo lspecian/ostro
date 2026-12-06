@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ostro_types::journal::{Event, EventBody, decode_event, encode_event};
+use ostro_types::journal::{Event, EventBody, decode_event, encode_event_plain};
 use sha2::{Digest, Sha256};
 
 use crate::sink::RunRef;
@@ -210,7 +210,7 @@ pub fn decode_journal_bin(bin: &[u8]) -> Result<Vec<Event>, String> {
             return Err(format!("record {seq}: seq {} (want {seq})", r.seq));
         }
         let ev = decode_event(seq, r.kind, r.payload).map_err(|e| format!("seq {seq}: {e}"))?;
-        if encode_event(&ev) != (r.kind, r.payload.to_vec()) {
+        if encode_event_plain(&ev) != (r.kind, r.payload.to_vec()) {
             return Err(format!(
                 "seq {seq}: event bytes do not re-encode identically"
             ));
@@ -225,7 +225,7 @@ pub fn decode_journal_bin(bin: &[u8]) -> Result<Vec<Event>, String> {
 pub fn encode_journal_bin(journal: &[Event]) -> Vec<u8> {
     let mut out = Vec::new();
     for ev in journal {
-        let (kind, bytes) = encode_event(ev);
+        let (kind, bytes) = encode_event_plain(ev);
         let msg = encode_record(&Record {
             seq: ev.seq,
             kind,

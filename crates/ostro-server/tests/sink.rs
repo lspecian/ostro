@@ -247,6 +247,7 @@ fn effect(seq: u64) -> Event {
                 idempotency_key: None,
                 redact: vec![],
             }),
+            elided_body: None,
         }),
     )
 }

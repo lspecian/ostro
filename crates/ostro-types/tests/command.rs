@@ -1526,12 +1526,13 @@ fn phase6_tags_from_first_principles() {
 #[test]
 fn complete_effect_payload_is_the_encoded_effect_completed_event() {
     use ostro_types::journal::{
-        EVENT_CODEC_VER, EffectCompleted, Event, EventBody, EventKind, decode_event, encode_event,
+        EVENT_CODEC_V1, EffectCompleted, Event, EventBody, EventKind, decode_event, encode_event,
     };
     let outcome = sample_effect_outcome();
     let ts = EFFECT_COMPLETED_AT_MS * 1_000_000;
     let bytes = command::complete_effect_payload(12, &outcome, ts);
-    assert_eq!(bytes[0], EVENT_CODEC_VER);
+    // A small event: plain codec v1 bytes (compression starts at 2 KiB).
+    assert_eq!(bytes[0], EVENT_CODEC_V1);
     // Any seq: the seq is not inside the bytes.
     for seq in [0, 15, u64::MAX] {
         let ev = decode_event(seq, EventKind::EffectCompleted.code(), &bytes).expect("decode");

@@ -137,6 +137,7 @@ fn golden_events() -> Vec<(&'static str, Event)> {
                         idempotency_key: Some("idem-1".into()),
                         redact: vec!["authorization".into()],
                     }),
+                    elided_body: None,
                 }),
             ),
         ),
@@ -152,6 +153,7 @@ fn golden_events() -> Vec<(&'static str, Event)> {
                         params: all_sql_values(),
                         exactly_once: true,
                     }),
+                    elided_body: None,
                 }),
             ),
         ),
@@ -167,6 +169,7 @@ fn golden_events() -> Vec<(&'static str, Event)> {
                         key: "invoices/7.pdf".into(),
                         body: Some(vec![1, 2, 3]),
                     }),
+                    elided_body: None,
                 }),
             ),
         ),
@@ -548,7 +551,7 @@ fn render() -> String {
     out.push_str(HEADER);
     out.push('\n');
     for (name, ev) in golden_events() {
-        let (kind, bytes) = encode_event(&ev);
+        let (kind, bytes) = encode_event_plain(&ev);
         out.push_str(&format!("event {kind} {name} {}\n", hex(&bytes)));
     }
     for (name, r) in golden_results() {
@@ -610,8 +613,8 @@ fn assert_event_eq(a: &Event, b: &Event) {
         // Fall back to byte comparison: NaN-bearing events are equal iff they re-encode
         // identically, and the bit pattern of every Float8 must survive.
         assert_eq!(
-            encode_event(a),
-            encode_event(b),
+            encode_event_plain(a),
+            encode_event_plain(b),
             "events differ: {a:?} vs {b:?}"
         );
     }
@@ -881,18 +884,23 @@ fn canonical_args_layout_is_hand_specified() {
 #[test]
 fn decode_rejects() {
     let (_, ev) = golden_events().remove(1);
-    let (kind, bytes) = encode_event(&ev);
+    let (kind, bytes) = encode_event_plain(&ev);
     assert!(decode_event(1, kind, &bytes).is_ok());
 
     assert!(matches!(
         decode_event(1, 9999, &bytes),
         Err(CodecError::UnknownKind(9999))
     ));
+    // Codec v2 (storage footprint) reads v1 and v2; every kind but EffectScheduled has the
+    // same layout in both, so a v1 payload tagged 2 decodes identically.
     let mut v2 = bytes.clone();
     v2[0] = 2;
+    assert_eq!(decode_event(1, kind, &v2).unwrap(), ev);
+    let mut v3 = bytes.clone();
+    v3[0] = 3;
     assert!(matches!(
-        decode_event(1, kind, &v2),
-        Err(CodecError::UnsupportedVersion(2))
+        decode_event(1, kind, &v3),
+        Err(CodecError::UnsupportedVersion(3))
     ));
     let mut trailing = bytes.clone();
     trailing.push(0);
@@ -910,7 +918,7 @@ fn decode_rejects() {
         Err(CodecError::Malformed(_))
     ));
     // A valid payload under the wrong kind does not silently decode as something else.
-    let (tk, tb) = encode_event(&Event {
+    let (tk, tb) = encode_event_plain(&Event {
         seq: 0,
         ts_nanos: 0,
         body: EventBody::TimerFired(TimerFired { op: 1 }),
@@ -1142,12 +1150,13 @@ proptest! {
     #[test]
     fn prop_event_roundtrip(seq in any::<u64>(), ts_nanos in any::<u64>(), body in arb_body()) {
         let ev = Event { seq, ts_nanos, body };
-        let (kind, bytes) = encode_event(&ev);
+        let (kind, bytes) = encode_event_plain(&ev);
         prop_assert_eq!(kind, ev.body.kind().code());
-        prop_assert_eq!(bytes[0], EVENT_CODEC_VER);
+        // Plain events are v1 unless an EffectScheduled elides its body (codec v2).
+        prop_assert!(bytes[0] == EVENT_CODEC_V1 || bytes[0] == EVENT_CODEC_VER);
         let back = decode_event(seq, kind, &bytes).unwrap();
         prop_assert_eq!(&back, &ev);
-        prop_assert_eq!(encode_event(&back), (kind, bytes));
+        prop_assert_eq!(encode_event_plain(&back), (kind, bytes));
     }
 
     #[test]

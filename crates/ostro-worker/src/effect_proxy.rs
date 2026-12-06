@@ -6,7 +6,9 @@
 //! leader, which re-reads the request from the committed journal and runs it through its
 //! Phase 6 `ServerEffectDriver`. The only request bytes the leader cannot read from the
 //! journal are the values of headers named in `redact` (journaled as `[redacted]`); exactly
-//! those are sent, as written by the guest (`{{secret:NAME}}` templates stay templates).
+//! those are sent, as written by the guest (`{{secret:NAME}}` templates stay templates), and
+//! the request body when the journal copy elided it (event codec v2; the leader checks it
+//! against the journaled sha256 and length).
 //! The completion comes back as a journaled input (`Input` + `FetchJournal`).
 //!
 //! Rules: idempotent per op within the activation (a second `start` of the same op is a
@@ -93,6 +95,9 @@ impl EffectDriver for EffectProxy {
             op: effect.op,
             redrive: effect.redrive,
             redacted_values: redacted_values(&effect.request),
+            body: ostro_types::journal::request_body(&effect.request)
+                .filter(|b| b.len() > ostro_types::journal::INLINE_REQUEST_BODY_MAX)
+                .map(<[u8]>::to_vec),
             http_retry: effect.http_retry.as_ref().map(|r| v1::EffectRetry {
                 max_attempts: r.max_attempts,
                 initial_interval_ms: r.initial_interval_ms,

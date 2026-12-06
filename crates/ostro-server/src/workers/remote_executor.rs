@@ -47,7 +47,10 @@
 //!    names equal, in order, the journal copy's redacted header names (`redact`, ASCII
 //!    case-insensitive), else `rejected`; (3b) a redacted value containing `{{` must be made
 //!    of well-formed `{{secret:NAME}}` placeholders only, else `rejected: template in
-//!    redacted value` (see the 07-12 SUMMARY: W6 adaptation); (4) the `LiveEffect` is rebuilt
+//!    redacted value` (see the 07-12 SUMMARY: W6 adaptation); (3c) event codec v2: when the
+//!    journal copy elided the request body (`EffectScheduled.elided_body`), the request's
+//!    `body` must match the journaled sha256 and length, else `rejected`; it is ignored
+//!    otherwise; (4) the `LiveEffect` is rebuilt
 //!    from the journal copy (`scheduled_ts_nanos` = the event's ts, `redrive` and
 //!    `http_retry` from the request, header values from the request for redacted names only)
 //!    and started through the run's `ServerEffectDriver` (Phase 6 unchanged: registry
@@ -845,7 +848,13 @@ impl RemoteRunner {
             )));
         }
         // (3) + (3b) Redacted names and literal-or-placeholder values.
-        let request = match rebuild_request(&es.request, &req.redacted_values) {
+        let request = match rebuild_request(&es.request, &req.redacted_values).and_then(|r| {
+            ostro_types::journal::restore_request_body(
+                &r,
+                es.elided_body.as_ref(),
+                req.body.as_deref(),
+            )
+        }) {
             Ok(r) => r,
             Err(e) => {
                 warn!(run = %rref.run_id, op = req.op, reason = %e, "StartEffect rejected");

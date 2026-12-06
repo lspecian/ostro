@@ -25,7 +25,7 @@
 use ostro_types::journal::{
     AwaitTokenCreated, CANCELLATION_OP, ChildStarted, CommandArgs, CommandHash, CommandKind,
     CommandMeta, EffectRequest, EffectScheduled, EventBody, EventKind, HASH_VER, OpCancelled, OpId,
-    SignalWaitStarted, TimerStarted, command_args,
+    SignalWaitStarted, TimerStarted, command_args, elide_request_body,
 };
 
 use crate::error::{Evict, EvictReason, Fenced};
@@ -98,12 +98,17 @@ impl HostState {
     /// `pending_effects` for `flush` to start after commit (FX-01). A replayed command
     /// whose op has no completion in the loaded journal is re-driven at once
     /// (`redrive = true`, F1): its `EffectScheduled` is already durable.
+    ///
+    /// Codec v2: a body over `INLINE_REQUEST_BODY_MAX` is not journaled
+    /// ([`elide_request_body`]); `EffectScheduled.elided_body` keeps its digest and length.
+    /// The driver always gets `live` (with the body), live and on a re-drive (F1).
     fn schedule_effect(
         &mut self,
         live: EffectRequest,
-        journaled: EffectRequest,
+        mut journaled: EffectRequest,
         http_retry: Option<EffectRetry>,
     ) -> wasmtime::Result<OpId> {
+        let elided_body = elide_request_body(&mut journaled);
         let args = command_args(&live);
         let kind = args.kind();
         let hash = self.hash(&args)?;
@@ -118,6 +123,7 @@ impl HostState {
                 EventBody::EffectScheduled(EffectScheduled {
                     meta: meta(hash),
                     request: journaled,
+                    elided_body,
                 })
             })
             .map_err(trap)?;

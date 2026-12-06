@@ -222,6 +222,8 @@ fn credit(shared: &Shared) -> v1::worker_msg::Msg {
 fn install(shared: &Shared, s: &Session) -> Result<(), WorkerError> {
     let limits = s.welcome.limits.unwrap_or_default();
     shared.runtime_for(&limits)?;
+    // Write journal codec v2 only when the leader says every member reads it.
+    ostro_types::journal::set_codec_v2_permitted(s.welcome.journal_codec_ver >= 2);
     shared.set_link(Some(s.link()));
     s.send(credit(shared));
     s.send(heartbeat(shared));
