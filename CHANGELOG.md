@@ -2,6 +2,20 @@
 
 ## Unreleased (1.1)
 
+### Executor slots and in-flight effects
+- Fix: an activation parked hot on an in-flight effect (or a timer within `hot_wait`) held its
+  `[executor] slots` slot for the whole wait, so 64 slots and a 4 s LLM call capped a node at
+  16 calls/s with idle CPUs. A parked activation now gives its slot back and takes one again
+  before the guest continues. New `[executor] max_parked` (default 512, `0` = the old
+  behaviour) bounds activations parked without a slot; leased embedded activations stay within
+  `slots + max_parked`, and a park keeps its slot when the engine pool or the memory budget has
+  no headroom. Effect journaling, fencing, tenant/queue caps and fuel are unchanged; remote
+  workers are unchanged. More effects can now be in flight per node, so a crash can re-send
+  more of them (at least once, same idempotency key). See
+  [docs/operations-sizing.md](docs/operations-sizing.md#executor-slots-executor). New metrics
+  `ostro_executor_slots_yielded`, `ostro_executor_slot_yields_total`,
+  `ostro_executor_slot_wait_seconds`.
+
 ### Large payloads
 - Fix: TypeScript workflows with step or run payloads above about 2 MB failed with
   `fuel_exhausted`. The SDK's UTF-8 codec used per-byte JS loops (thousands of fuel per byte on

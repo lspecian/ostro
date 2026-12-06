@@ -40,6 +40,7 @@ use ostro_types::journal::{Event, EventBody, Failure, Payload, decode_result};
 use tracing::Instrument;
 use wasmtime::{Store, Trap};
 
+use crate::core_budget::PoolWeights;
 use crate::engine::configure_store;
 use crate::error::{
     AttemptFailure, Evict, EvictReason, Fenced, GuestExit, NonDeterminism, ProtocolViolation,
@@ -275,6 +276,10 @@ impl ActivationSink for MeteredSink {
         self.inner.effect_driver()
     }
 
+    fn exec_slot(&self) -> Option<Arc<dyn crate::exec_slot::ExecSlot>> {
+        self.inner.exec_slot()
+    }
+
     fn guest_log(&self, rec: GuestLogRecord) {
         self.inner.guest_log(rec);
     }
@@ -294,6 +299,7 @@ pub(crate) async fn run_activation(
     p: &Prepared,
     act: Activate,
     sink: Arc<dyn ActivationSink>,
+    weights: PoolWeights,
 ) -> ActivationOutcome {
     let span = tracing::info_span!(
         "activation",
@@ -319,7 +325,7 @@ pub(crate) async fn run_activation(
         prev_ts: AtomicU64::new(act.journal.iter().map(|e| e.ts_nanos).max().unwrap_or(0)),
         replay_done: AtomicBool::new(false),
     });
-    let outcome = execute(rt, p, act, meter, &mut aspan)
+    let outcome = execute(rt, p, act, meter, &mut aspan, weights)
         .instrument(span)
         .await;
     aspan.end(&outcome, outcome_code(&outcome), SystemTime::now()); // clock-exempt: span timestamp
@@ -342,6 +348,7 @@ async fn execute(
     act: Activate,
     meter: Arc<MeteredSink>,
     aspan: &mut ActivationSpan,
+    weights: PoolWeights,
 ) -> ActivationOutcome {
     let sink: Arc<dyn ActivationSink> = meter.clone();
     let engine = rt.engine();
@@ -361,6 +368,7 @@ async fn execute(
         cancel: cancel.clone(),
         parked: rt.parked().clone(),
         hot_wait: cfg.hot_wait,
+        pool: Some((Arc::clone(rt.pool_budget_arc()), weights)),
     });
     let mut state = match HostState::new(rt.host_init(p, run, attempt, journal, Some(sink), hot)) {
         Ok(s) => s,

@@ -1,0 +1,188 @@
+//! Executor slots are not held while an activation waits on an in-flight effect
+//! (`ostro_engine::exec_slot`, `ostro_server::exec_slot`; the durable-bench agent workload
+//! finding: 64 slots × a 4 s LLM call capped a node at 16 calls/s).
+//!
+//! - **throughput**: with `[executor] slots = 4`, 16 runs each blocked in one 1.5 s HTTP
+//!   effect finish in about one effect latency, not `16 / 4 × 1.5 s = 6 s`.
+//! - **one send across a yield and a re-activation**: with `slots = 1`, a run whose effect
+//!   outlives `[engine] hot_wait` yields its slot (another run completes on it meanwhile),
+//!   is evicted `hot_wait_elapsed`, re-activates, re-issues the effect (the re-drive attaches
+//!   to the live bridge task) and completes; the target saw exactly one request.
+//! - **`max_parked = 0`** keeps the old behaviour (the park keeps its slot).
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::fx::{configure, deploy_fx, wait_terminal};
+use common::{BridgeTestOpts, TestServer, start_server_with_bridge, tmpfs_dir};
+use ostro_testkit::mock_provider::MockProvider;
+use ostro_types::RunId;
+use serde_json::{Value, json};
+
+const RUN_LIMIT: Duration = Duration::from_secs(60);
+
+/// The metrics recorder is process-global: the tests run one at a time.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn setup(mock: &MockProvider, executor_toml: &str) -> TestServer {
+    let opts = BridgeTestOpts {
+        extra_toml: format!("[executor]\n{executor_toml}\n"),
+        ..BridgeTestOpts::default()
+    };
+    let s = start_server_with_bridge(tmpfs_dir(), opts).await;
+    let module = deploy_fx(&s, "fx-http").await;
+    configure(&s)
+        .egress(&module, &[&mock.base_url()])
+        .apply()
+        .await;
+    s
+}
+
+async fn start_get(s: &TestServer, url: String) -> RunId {
+    s.start_rest(
+        "fx-http",
+        json!({ "input": { "requests": [ { "method": "GET", "url": url } ], "parallel": false } }),
+    )
+    .await
+}
+
+async fn completed(s: &TestServer, run: &RunId) -> Value {
+    let info = wait_terminal(s, run, RUN_LIMIT).await;
+    let st = serde_json::to_value(info.status).expect("status");
+    assert_eq!(st, "completed", "run {run}: {info:?}");
+    let b = s.result_bytes(run).await.expect("stored result");
+    let out: Value = serde_json::from_slice(&b).expect("result json");
+    assert_eq!(out["results"][0]["status"], 200, "{out}");
+    out
+}
+
+/// Sum of the samples of `name` whose label set contains `label` (`""` = all).
+async fn metric(s: &TestServer, name: &str, label: &str) -> f64 {
+    let text = s
+        .http
+        .get(s.url("/metrics"))
+        .send()
+        .await
+        .expect("GET /metrics")
+        .text()
+        .await
+        .expect("metrics text");
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| {
+            l.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('{'))
+        })
+        .filter(|l| label.is_empty() || l.contains(label))
+        .filter_map(|l| l.rsplit(' ').next()?.parse::<f64>().ok())
+        .sum()
+}
+
+/// Start `n` runs each blocked in one `GET /slow?ms=<ms>` and return the wall time until
+/// all of them completed.
+async fn burst(s: &TestServer, mock: &MockProvider, n: usize, ms: u64) -> Duration {
+    let t0 = Instant::now();
+    let mut runs = Vec::new();
+    for _ in 0..n {
+        runs.push(start_get(s, format!("{}/slow?ms={ms}", mock.base_url())).await);
+    }
+    for r in &runs {
+        completed(s, r).await;
+    }
+    let took = t0.elapsed();
+    assert_eq!(mock.requests_to("/slow"), n, "one request per run");
+    took
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn effect_bound_runs_do_not_hold_slots() {
+    let _g = SERIAL.lock().await;
+    let mock = MockProvider::start().await;
+    let s = setup(&mock, "slots = 4").await;
+    // Warm up (module compile, first activation) outside the measurement.
+    let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &w).await;
+
+    const N: usize = 16;
+    const MS: u64 = 1_500;
+    let took = burst(&s, &mock, N, MS).await;
+    eprintln!("effect_slots: {N} runs x {MS} ms effect on 4 slots took {took:?}");
+    // Holding a slot per in-flight effect would take >= N / 4 x 1.5 s = 6 s.
+    assert!(
+        took < Duration::from_millis(MS * 5 / 2),
+        "{N} effect-bound runs on 4 slots took {took:?} (expected about one effect latency)"
+    );
+    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await >= 1.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn max_parked_zero_keeps_the_slot() {
+    let _g = SERIAL.lock().await;
+    let mock = MockProvider::start().await;
+    let s = setup(&mock, "slots = 2\nmax_parked = 0").await;
+    let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &w).await;
+
+    let took = burst(&s, &mock, 4, 1_000).await;
+    eprintln!("effect_slots: 4 runs x 1000 ms effect on 2 slots, max_parked = 0, took {took:?}");
+    // Two waves of two: the pre-fix arithmetic.
+    assert!(took >= Duration::from_millis(1_900), "took {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn yield_and_reactivation_send_the_effect_once() {
+    let _g = SERIAL.lock().await;
+    let mock = MockProvider::start().await;
+    // One slot; the default hot_wait (2 s) is shorter than the effect.
+    let s = setup(&mock, "slots = 1").await;
+    let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &w).await;
+    let elapsed0 = metric(&s, "ostro_activation_evictions_total", "hot_wait_elapsed").await;
+    let yields0 = metric(&s, "ostro_executor_slot_yields_total", "").await;
+
+    let slow = start_get(&s, format!("{}/slow?ms=4500", mock.base_url())).await;
+    // Wait until the slow request is in flight (its activation parked).
+    let t0 = Instant::now();
+    while mock.requests_to("/slow") == 0 {
+        assert!(t0.elapsed() < RUN_LIMIT, "slow request never sent");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The only slot is free while the slow run is parked: another run completes on it.
+    let quick = start_get(&s, format!("{}/echo", mock.base_url())).await;
+    completed(&s, &quick).await;
+    assert_eq!(
+        mock.requests_to("/slow"),
+        1,
+        "still in flight, not yet completed"
+    );
+    let quick_done = t0.elapsed();
+    completed(&s, &slow).await;
+    eprintln!("effect_slots: quick run done {quick_done:?} into a 4.5 s effect on 1 slot");
+    assert!(
+        quick_done < Duration::from_millis(3_500),
+        "the quick run waited for the slow run's slot ({quick_done:?})"
+    );
+
+    // Exactly one HTTP call at the target, across the yield, the hot-wait eviction and the
+    // re-activation (whose re-issued call attached to the live bridge task).
+    assert_eq!(mock.requests_to("/slow"), 1, "the effect was sent once");
+    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await > yields0);
+    assert!(
+        metric(&s, "ostro_activation_evictions_total", "hot_wait_elapsed").await > elapsed0,
+        "the slow run was evicted and re-activated mid-effect"
+    );
+    // The journal holds one schedule and one completion of the op.
+    let j = s.journal(&slow).await;
+    let n =
+        |k: fn(&ostro_types::journal::EventBody) -> bool| j.iter().filter(|e| k(&e.body)).count();
+    assert_eq!(
+        n(|b| matches!(b, ostro_types::journal::EventBody::EffectScheduled(_))),
+        1
+    );
+    assert_eq!(
+        n(|b| matches!(b, ostro_types::journal::EventBody::EffectCompleted(_))),
+        1
+    );
+}

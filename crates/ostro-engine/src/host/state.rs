@@ -77,6 +77,14 @@ pub struct HotWait {
     pub parked: Arc<ParkedRegistry>,
     /// `engine.hot_wait`: max park time; also bounds how far ahead a timer may fire.
     pub hot_wait: Duration,
+    /// The node's pool admission budget and this activation's weights in it: a parked
+    /// activation yields its executor slot only while the pool keeps room for
+    /// [`ExecSlot::reserve`](crate::exec_slot::ExecSlot::reserve) more such instances
+    /// (`None` = no pool check).
+    pub pool: Option<(
+        Arc<crate::core_budget::PoolBudget>,
+        crate::core_budget::PoolWeights,
+    )>,
 }
 
 impl std::fmt::Debug for HotWait {
@@ -206,6 +214,9 @@ pub struct HostState {
     pub(crate) open_step: Option<OpenStep>,
     /// Effect I/O driver of this activation (`sink.effect_driver()`, fetched once; 06-06).
     pub(crate) driver: Option<Arc<dyn EffectDriver>>,
+    /// The lease's executor slot (`sink.exec_slot()`, fetched once): given back while
+    /// parked hot, taken again before guest code continues ([`crate::exec_slot`]).
+    pub(crate) exec_slot: Option<Arc<dyn crate::exec_slot::ExecSlot>>,
     /// Full live requests of effects scheduled in this activation and not yet committed
     /// (kept only when a driver is present). Started and removed by [`Self::flush`] once
     /// the append carrying their `EffectScheduled` returns `Ok` (FX-01).
@@ -231,6 +242,7 @@ impl HostState {
         let replay = ReplayState::new(init.journal, init.clock)?;
         let insecure_seed = replay.insecure_seed();
         let driver = init.sink.as_ref().and_then(|s| s.effect_driver());
+        let exec_slot = init.sink.as_ref().and_then(|s| s.exec_slot());
         Ok(Self {
             replay,
             table: ResourceTable::new(),
@@ -255,6 +267,7 @@ impl HostState {
             open_step: None,
             hot: init.hot,
             driver,
+            exec_slot,
             pending_effects: BTreeMap::new(),
             trace: None,
         })
@@ -270,6 +283,12 @@ impl HostState {
     ) {
         self.retry_window = window;
         self.retry_cancel = cancel;
+    }
+
+    /// Push the wall deadline (`engine.activation_timeout`) back by `by`: time spent
+    /// queueing for an executor slot is not the activation's own time.
+    pub(crate) fn extend_wall_deadline(&mut self, by: Duration) {
+        self.wall_deadline += by;
     }
 
     pub fn run_ref(&self) -> &RunRef {

@@ -346,8 +346,17 @@ impl From<EngineClass> for ostro_engine::config::LanguageClass {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutorSection {
-    /// Concurrent activation slots (default 64).
+    /// CPU-side executor slots (default 64): activations running guest code, replaying or
+    /// appending to the journal at once. An activation parked hot on an in-flight effect or
+    /// a short timer gives its slot back (up to `max_parked` of them; see
+    /// `ostro_engine::exec_slot`), so slots bound CPU work, not in-flight I/O.
     pub slots: u32,
+    /// Activations that may be parked hot **without** a slot at once (default 512; 0 = a
+    /// parked activation keeps its slot, the pre-1.0 behaviour). Leased embedded
+    /// activations per node are at most `slots + max_parked`; each keeps its Wasm instance
+    /// while parked, within the engine pool and `[engine] node_memory_budget` (a park
+    /// keeps its slot when the pool or the memory budget has no headroom).
+    pub max_parked: u32,
     /// Attempt lease TTL (default 30 s).
     pub lease_ttl: FriendlyDuration,
     /// Lease heartbeat period; `None` = `lease_ttl / 3`.
@@ -363,6 +372,7 @@ impl Default for ExecutorSection {
     fn default() -> Self {
         Self {
             slots: 64,
+            max_parked: 512,
             lease_ttl: FriendlyDuration::from_secs(30),
             heartbeat: None,
             max_attempt_failures: 3,

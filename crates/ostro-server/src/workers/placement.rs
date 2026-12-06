@@ -53,11 +53,12 @@ use ostro_engine::host::linker_set::{WitLine, WitSelection};
 use ostro_meta::{MetaState, MetaView, ModuleRecord};
 use ostro_partition::leader::placement::{EntryView, Reservation, ReservationKind, Reserve};
 use ostro_partition::{Clock, DispatcherConfig, Placement};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 use tracing::warn;
 
 use crate::config::PlacementSetting;
 use crate::control::names::qualify;
+use crate::exec_slot::SlotCell;
 use crate::p7::P7Ctx;
 use crate::workers::registry::{CreditGuard, WorkerRegistry, WorkerVersion, WorkerView};
 use crate::workers::remote_executor::{PlacementExecutor, RemoteRunner};
@@ -217,18 +218,25 @@ impl CompatSource for MetaCompat {
     }
 }
 
-/// The guard of an embedded reservation: the slot permit; dropping it returns the slot
-/// and then bumps the placement's `changed()`.
+/// The guard of an embedded reservation: the lease's yieldable slot ([`SlotCell`]: the
+/// slot permit, or a parked permit while its activation is parked hot); dropping it
+/// returns whatever the cell holds and then bumps the placement's `changed()`.
 pub struct EmbeddedSlot {
-    permit: Option<OwnedSemaphorePermit>,
-    changed: Arc<watch::Sender<u64>>,
+    cell: Arc<SlotCell>,
+}
+
+impl EmbeddedSlot {
+    /// The lease's slot cell (the executor hands it to the engine; it holds nothing once
+    /// the lease is gone).
+    pub fn cell(&self) -> Arc<SlotCell> {
+        Arc::clone(&self.cell)
+    }
 }
 
 impl Drop for EmbeddedSlot {
     fn drop(&mut self) {
         // Release first, then notify: a woken dispatcher must find the slot free.
-        drop(self.permit.take());
-        self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        self.cell.close();
     }
 }
 
@@ -283,6 +291,11 @@ pub struct NodePlacement {
     changed: Arc<watch::Sender<u64>>,
     /// The version predicate (13-14); `None` = every session qualifies (unit tests).
     compat: Option<Arc<dyn CompatSource>>,
+    /// `[executor] max_parked` permits: activations parked hot without a slot
+    /// ([`SlotCell`]); 0 permits (the default of [`NodePlacement::new`]) = never yield.
+    parked: Arc<Semaphore>,
+    /// `[executor] slots` (the engine's instance headroom per yield).
+    reserve: u32,
 }
 
 impl std::fmt::Debug for NodePlacement {
@@ -310,7 +323,17 @@ impl NodePlacement {
             clock,
             changed: Arc::new(watch::Sender::new(0)),
             compat: None,
+            parked: Arc::new(Semaphore::new(0)),
+            reserve: 0,
         }
+    }
+
+    /// Let embedded activations parked hot give their slot back, at most `parked`'s
+    /// permits at once (`[executor] max_parked`); `reserve` = `[executor] slots`.
+    pub fn with_parked(mut self, parked: Arc<Semaphore>, reserve: u32) -> Self {
+        self.parked = parked;
+        self.reserve = reserve;
+        self
     }
 
     /// Offer worker credit only to sessions that can run the activation (module docs).
@@ -359,8 +382,13 @@ impl NodePlacement {
         Some(Reservation::new(
             ReservationKind::Embedded,
             EmbeddedSlot {
-                permit: Some(permit),
-                changed: Arc::clone(&self.changed),
+                cell: Arc::new(SlotCell::new(
+                    permit,
+                    Arc::clone(&self.slots),
+                    Arc::clone(&self.parked),
+                    self.reserve,
+                    Arc::clone(&self.changed),
+                )),
             },
         ))
     }
@@ -451,7 +479,11 @@ pub fn install(ctx: &P7Ctx, cfg: &mut DispatcherConfig) {
             policies,
             Arc::clone(&ctx.clock),
         )
-        .with_compat(Arc::new(MetaCompat::new(ctx.meta.clone()))),
+        .with_compat(Arc::new(MetaCompat::new(ctx.meta.clone())))
+        .with_parked(
+            Arc::clone(&ctx.shared.embedded_parked),
+            ctx.config.executor.slots,
+        ),
     );
     match tokio::runtime::Handle::try_current() {
         Ok(_) => {

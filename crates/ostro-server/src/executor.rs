@@ -71,6 +71,13 @@
 //!    the dispatcher revokes the lease: the activation is cancelled at once and the job ends
 //!    `Released` with nothing more submitted.
 //!
+//! 7. **Slot (1.0):** an embedded job's reservation is a yieldable [`SlotCell`]. The engine
+//!    gives the slot back while the activation is parked hot (an in-flight effect, a short
+//!    timer) and takes it back before guest code continues ([`ostro_engine::exec_slot`]);
+//!    every job first resumes the slot (a previous activation of the lease may have been
+//!    evicted while parked without it). `[executor] slots` thus bounds CPU-side work and
+//!    `slots + max_parked` the leased embedded activations ([`crate::exec_slot`]).
+//!
 //! # Outcome state machine
 //!
 //! | activation outcome | executor action | `ExecOutcome` |
@@ -152,10 +159,12 @@ use tracing::{debug, warn};
 use crate::bridge_services::BridgeServices;
 use crate::config::GuestLogsSection;
 use crate::derive::{self, InheritPolicy, ModuleResolver, NoModules, PolicyResolver};
+use crate::exec_slot::SlotCell;
 use crate::journal_io;
 use crate::run_started::{first_events, input_payload};
 use crate::services::guest_logs::GuestLogSink;
 use crate::sink::{PartitionSink, RenewFn};
+use crate::workers::placement::EmbeddedSlot;
 
 /// Evaluate a failpoint: `failpoint!("name")` is a `Result<(), AppendError>`. Without the
 /// feature `failpoints` it expands to `Ok(())` (no name, no call).
@@ -765,6 +774,9 @@ struct EngineSink {
     /// Charges the fuel the activation consumed to the run's tenant (14-06), called by
     /// the engine before its terminal flush.
     on_fuel: Box<dyn Fn(u64) + Send + Sync>,
+    /// The lease's embedded slot, yielded while the activation is parked hot
+    /// ([`crate::exec_slot`]); `None` = held for the whole activation.
+    slot: Option<Arc<SlotCell>>,
 }
 
 #[async_trait::async_trait]
@@ -817,6 +829,12 @@ impl ActivationSink for EngineSink {
 
     fn fuel_consumed(&self, fuel: u64) {
         (self.on_fuel)(fuel);
+    }
+
+    fn exec_slot(&self) -> Option<Arc<dyn ostro_engine::ExecSlot>> {
+        self.slot
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn ostro_engine::ExecSlot>)
     }
 }
 
@@ -927,6 +945,9 @@ impl EngineExecutor {
         });
         let (sink_tx, sink_rx) = mpsc::unbounded_channel();
         let sink = Arc::new(self.sink_for(&job, Some(sink_tx), Some(on_renew)));
+        // The embedded slot cell (NodePlacement reservations; `None` under the default
+        // SemaphorePlacement or once the lease is gone).
+        let slot = job.with_reservation(|s: &EmbeddedSlot| s.cell());
         let Job {
             run,
             token,
@@ -943,7 +964,7 @@ impl EngineExecutor {
 
         let (activation, outcome) = self
             .drive(
-                &handle, run, token, &record, &sink, &rref, &cancel, seqs, sink_rx, failures,
+                &handle, run, token, &record, &sink, &rref, &cancel, seqs, sink_rx, failures, slot,
                 &mut guard,
             )
             .await;
@@ -991,8 +1012,18 @@ impl EngineExecutor {
         seqs: mpsc::UnboundedReceiver<u64>,
         sink_rx: mpsc::UnboundedReceiver<Event>,
         failures: u32,
+        slot: Option<Arc<SlotCell>>,
         guard: &mut TaskGuard,
     ) -> (Option<ActivationOutcome>, ExecOutcome) {
+        // 0. CPU slot: a previous activation of this lease may have ended (evicted) while
+        //    parked without it; every job prepares and runs guest code holding the slot.
+        if let Some(c) = &slot {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return (None, ExecOutcome::Released),
+                () = c.resume() => {}
+            }
+        }
         // 1. Module.
         let (prepared, sha) = match self.module(run, record, sink).await {
             Prep::Ready(p, sha) => (p, sha),
@@ -1036,6 +1067,7 @@ impl EngineExecutor {
                     }
                 })
             },
+            slot,
         });
         self.hooks.activations.fetch_add(1, Ordering::Relaxed);
         let act = Activate {

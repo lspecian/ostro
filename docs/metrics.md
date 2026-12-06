@@ -62,6 +62,9 @@ Types: **C** counter, **G** gauge, **H** histogram.
 | `ostro_instance_memory_bytes` | G | — | bytes | Linear memory charged by live instances (parked ones included) against the node budget. | `runtime.rs` | 08-16 |
 | `ostro_wasm_memory_budget_bytes` | G | — | bytes | The soft node-wide instance memory budget. | `runtime.rs` | 08-16 |
 | `ostro_parked_instances` | G | — | instances | Hot-parked activations. | `runtime.rs` | 08-16 |
+| `ostro_executor_slots_yielded` | G | — | activations | Activations parked hot without an executor slot (at most `[executor] max_parked`). | `ostro-server` `exec_slot.rs` | 1.0 |
+| `ostro_executor_slot_yields_total` | C | — | parks | Hot parks that gave the executor slot back. | `ostro-engine` `host/effects.rs` | 1.0 |
+| `ostro_executor_slot_wait_seconds` | H | — | seconds | Time a resolved park waited to take an executor slot back before the guest continued. | `ostro-engine` `host/effects.rs` | 1.0 |
 | `ostro_aot_cache_tamper_total` | C | — | files | AOT cache entries that failed authentication and were recompiled. | `cache.rs` | 03 |
 
 The three instance gauges are published when each activation starts and ends.

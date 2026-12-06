@@ -101,6 +101,9 @@ pub struct P7Shared {
     pub join: Arc<JoinService>,
     /// The embedded executor slots (`[executor] slots`), the dispatcher's semaphore.
     pub embedded_slots: Arc<Semaphore>,
+    /// `[executor] max_parked` permits: embedded activations parked hot without a slot
+    /// (`crate::exec_slot`).
+    pub embedded_parked: Arc<Semaphore>,
     /// The embedded executor, set by [`executor`]; 07-12 builds remote sinks through it.
     pub engine: OnceLock<Arc<EngineExecutor>>,
     /// The Phase 6 effects bridge (06-14), the same instance the embedded executor uses.
@@ -219,6 +222,9 @@ pub async fn init(i: P7Init) -> Result<P7Ctx, P7Error> {
         gauges,
         embedded_slots: Arc::new(Semaphore::new(
             usize::try_from(config.executor.slots).unwrap_or(usize::MAX),
+        )),
+        embedded_parked: Arc::new(Semaphore::new(
+            usize::try_from(config.executor.max_parked).unwrap_or(usize::MAX),
         )),
         engine: OnceLock::new(),
         bridge,

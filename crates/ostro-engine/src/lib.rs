@@ -13,6 +13,8 @@ pub mod effects_driver;
 pub mod engine;
 pub mod env;
 pub mod error;
+/// Executor-slot seam: yield the CPU slot while parked hot (1.0 slot fix).
+pub mod exec_slot;
 pub mod host;
 pub mod limits;
 pub mod replay;
@@ -32,6 +34,8 @@ pub mod validate;
 
 /// The effect I/O seam (06-06) and the live request it carries (06-02).
 pub use effects_driver::EffectDriver;
+/// The executor-slot seam.
+pub use exec_slot::ExecSlot;
 pub use ostro_types::live::LiveEffect;
 /// Per-run limits (Phase 11, D-P11-13), a field of [`config::EngineConfig`].
 pub use run_limits::RunLimits;

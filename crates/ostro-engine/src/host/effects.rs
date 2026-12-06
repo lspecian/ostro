@@ -244,6 +244,9 @@ impl HostState {
     ) -> wasmtime::Result<Vec<Completion>> {
         let guard = hot.parked.park();
         let deadline = tokio::time::Instant::now() + hot.hot_wait;
+        // Give the executor slot back while parked (crate::exec_slot). An eviction below
+        // leaves it given back: the next activation of the lease resumes it first.
+        let yielded = self.yield_slot(hot);
         loop {
             tokio::select! {
                 biased;
@@ -270,6 +273,9 @@ impl HostState {
                         self.replay.wait(ops, mode, hash).map_err(trap)?
                     {
                         drop(guard);
+                        if yielded {
+                            self.resume_slot(&hot.cancel).await?;
+                        }
                         return self.completions(list);
                     }
                 }
@@ -278,6 +284,57 @@ impl HostState {
                 }
             }
         }
+    }
+}
+
+impl HostState {
+    /// Give the executor slot back for a hot park, when one is wired and the yield is
+    /// safe: the node memory budget is not over and the pool can still admit
+    /// [`ExecSlot::reserve`](crate::exec_slot::ExecSlot::reserve) more instances of this
+    /// activation's weight (so a slot holder never waits for an instance a yielded
+    /// activation keeps). Returns whether it was given back.
+    fn yield_slot(&self, hot: &HotWait) -> bool {
+        let Some(slot) = &self.exec_slot else {
+            return false;
+        };
+        if hot.parked.budget().is_over() {
+            return false;
+        }
+        if let Some((pool, w)) = &hot.pool {
+            let reserve = slot.reserve();
+            let room = crate::core_budget::PoolResource::ORDER
+                .iter()
+                .all(|&r| pool.budget(r).available() >= w.get(r).saturating_mul(reserve));
+            if !room {
+                return false;
+            }
+        }
+        let yielded = slot.park();
+        if yielded {
+            metrics::counter!("ostro_executor_slot_yields_total").increment(1);
+        }
+        yielded
+    }
+
+    /// Take the executor slot again before guest code continues. The wait is added to
+    /// the wall deadline; an external eviction while waiting evicts (`External`).
+    async fn resume_slot(
+        &mut self,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> wasmtime::Result<()> {
+        let Some(slot) = self.exec_slot.clone() else {
+            return Ok(());
+        };
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return evict(EvictReason::External),
+            () = slot.resume() => {}
+        }
+        let waited = started.elapsed();
+        metrics::histogram!("ostro_executor_slot_wait_seconds").record(waited.as_secs_f64());
+        self.extend_wall_deadline(waited);
+        Ok(())
     }
 }
 

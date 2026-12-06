@@ -80,6 +80,13 @@ pub trait ActivationSink: Send + Sync {
         None
     }
 
+    /// The lease's CPU slot, which a hot-parked activation may give back while it waits
+    /// (see [`crate::exec_slot`]). Fetched once per activation. The default `None` keeps
+    /// the slot (if any) for the whole activation.
+    fn exec_slot(&self) -> Option<std::sync::Arc<dyn crate::exec_slot::ExecSlot>> {
+        None
+    }
+
     /// One live guest log line (08-17, OBS-03). Called only for lines emitted while
     /// **not** replaying and within the per-activation bound
     /// ([`LOG_LINE_LIMIT`](crate::host::state::LOG_LINE_LIMIT) /

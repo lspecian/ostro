@@ -119,8 +119,9 @@ pub struct Runtime {
     l2: Mutex<InstancePreLru>,
     /// Activations currently inside [`Runtime::activate`] (see [`LiveGuard`]).
     live: AtomicU64,
-    /// Weighted admission over every pooled resource (plans 09-07, eng2-mem).
-    pool_budget: PoolBudget,
+    /// Weighted admission over every pooled resource (plans 09-07, eng2-mem). Shared with
+    /// parked activations, which check its headroom before yielding their slot.
+    pool_budget: Arc<PoolBudget>,
     pub(crate) opts: RuntimeOptions,
 }
 
@@ -288,7 +289,7 @@ impl Runtime {
             }
             None => None,
         };
-        let pool_budget = PoolBudget::new(match engine.pool_mode() {
+        let pool_budget = Arc::new(PoolBudget::new(match engine.pool_mode() {
             PoolMode::Pooling => {
                 let c = engine.config();
                 PoolWeights {
@@ -299,7 +300,7 @@ impl Runtime {
                 }
             }
             PoolMode::OnDemand { .. } => PoolWeights::UNBOUNDED,
-        });
+        }));
         Ok(Self {
             engine,
             linkers,
@@ -321,6 +322,11 @@ impl Runtime {
 
     /// The node's admission budget over every pooled resource (plan eng2-mem).
     pub fn pool_budget(&self) -> &PoolBudget {
+        &self.pool_budget
+    }
+
+    /// The shared handle of [`Self::pool_budget`].
+    pub(crate) fn pool_budget_arc(&self) -> &Arc<PoolBudget> {
         &self.pool_budget
     }
 
@@ -748,7 +754,7 @@ impl Runtime {
             r = self.admit(p, deadline) => r.ok(),
             () = act.cancel.cancelled() => None,
         };
-        let Some(_permit) = permit else {
+        let Some(permit) = permit else {
             let reason = if act.cancel.is_cancelled() {
                 EvictReason::External
             } else {
@@ -760,7 +766,9 @@ impl Runtime {
             self.publish_gauges();
             return outcome;
         };
-        let outcome = crate::activation::run_activation(self, p, act, sink).await;
+        let weights = permit.weights();
+        let outcome = crate::activation::run_activation(self, p, act, sink, weights).await;
+        drop(permit);
         self.publish_gauges();
         outcome
     }

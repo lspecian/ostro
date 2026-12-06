@@ -29,6 +29,73 @@ first starts and cannot change afterwards.
 
 The default of 16 suits a single node and clusters of up to five nodes.
 
+## Executor slots (`[executor]`)
+
+The embedded executor runs activations under two node-wide limits:
+
+| Key | Default | What it bounds |
+|---|---|---|
+| `slots` | 64 | Activations doing CPU-side work at once: replaying, running guest code, appending to the journal, preparing a module. |
+| `max_parked` | 512 | Activations parked hot **without** a slot: waiting on an in-flight effect (HTTP, SQL, object store) or a timer due within `[engine] hot_wait`. `0` = a parked activation keeps its slot (the behaviour before 1.0). |
+| `lease_ttl` | `30s` | How long a silent executor keeps its lease before the run is re-granted. |
+| `heartbeat` | `lease_ttl / 3` | Lease renewal period while an activation is alive (also while it is parked). |
+| `max_attempt_failures` | 3 | Failed attempts (including the last) before the run fails. |
+| `retry_backoff` | `1s` | Base delay between failed attempts (doubling, capped at 60 s). |
+
+**How a parked activation gives its slot back.** When a workflow waits on an effect that is
+still in flight, its activation first commits what it journaled (the effect's intent), then
+parks hot and returns its slot, so the dispatcher can start another run on it. When the effect
+completes, the activation takes a slot again before the guest continues; a resuming activation
+gets the next free slot ahead of new dispatches. If the wait outlasts `[engine] hot_wait` the
+activation is evicted as before and re-activated later. Effect semantics do not change: an
+effect is sent after its intent is committed, a re-activation re-issued effect attaches to
+the running task instead of sending again, and the completion is journaled once (first wins).
+
+So `slots` sizes CPU work, not in-flight I/O. Before 1.0 a parked activation kept its slot,
+and 64 slots with a 4 s LLM call limited a node to 16 calls per second whatever its CPU
+(durable-bench agent workload). The default of 64 still suits an 8-vCPU node: a running
+activation also waits for journal fsyncs while it holds its slot, so a few slots per core keep
+the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high while CPU is idle
+and `ostro_executor_slots_yielded` is not near `max_parked`.
+
+**What bounds memory.** A parked activation keeps its Wasm instance. A node therefore has at
+most `slots + max_parked` leased embedded activations (576 by default), and an activation
+parks without its slot only when:
+
+- the engine pool can still admit `slots` more instances of its size after the park (so a
+  slot is never stuck waiting for an instance a parked activation holds), and
+- `[engine] node_memory_budget` is not exceeded (above it, parked instances are evicted
+  least recently parked first, as before).
+
+Otherwise it parks holding its slot. For heavy languages the pool decides first: with
+`class = "rust"`, QuickJS fits 230 live instances and Python 78
+([below](#the-instance-budget-especially-for-python)), so fewer activations give their slot
+back. Raise `[engine] pool_total_instances` and `node_memory_budget` together with
+`max_parked` for I/O-bound TypeScript or Python agents.
+
+**Caps and fairness.** A parked activation still holds its lease, so it counts toward its
+tenant's `max_concurrency` and its queue's concurrency limits. Those limits count runs in
+progress; `slots` counts CPU. Weighted fair scheduling decides which ready run gets a free
+slot. A parked activation that resumes takes the next slot in arrival order, ahead of new
+runs. `[engine] activation_timeout` counts guest and park time, not time spent waiting for a
+slot to resume. Fuel is not consumed while parked.
+
+**More effects in flight per crash.** Effects are at least once across a crash: an effect
+that is in flight when its node dies is sent again by the re-activation, with the same
+idempotency key ([connectors.md](connectors.md)). Because parked activations no longer cap
+in-flight effects at `slots`, a node can now have up to `slots + max_parked` effects in flight
+(more with parallel effects in one run), and a crash can repeat that many sends. Targets that
+honour idempotency keys see no duplicates. For targets that don't, size `max_parked` with that
+in mind.
+
+Remote workers (`ostro worker --slots`) are unchanged: a worker's slot is held for the whole
+activation, parked time included.
+
+Metrics: `ostro_executor_slots_yielded` (parked activations without a slot),
+`ostro_executor_slot_yields_total`, `ostro_executor_slot_wait_seconds` (time to take a slot
+back), next to `ostro_queue_ready`, `ostro_parked_instances` and `ostro_effect_inflight`
+([metrics.md](metrics.md)).
+
 ## Memory per workflow language
 
 A workflow activation runs in a pooled Wasm instance. Its cost depends on the language
