@@ -571,6 +571,11 @@ async fn start_inner(
     let stats = Arc::new(DispatcherStats::default());
     let mut node_cfg = NodeConfig::new(data_dir.clone(), count);
     node_cfg.node_id = node_id;
+    // `[storage]`: fjall budgets split over the partitions, WAL segment size, and how
+    // journal events are written once codec v2 is permitted (p13 codec gate).
+    node_cfg.store = cfg.storage.to_store_config(count.get());
+    node_cfg.wal.rotation_size_bytes = cfg.storage.wal_segment_bytes;
+    ostro_types::journal::set_write_config(cfg.storage.to_journal_write_config());
     node_cfg.leadership = Arc::new(MetaLeadership::new(meta.view().clone()));
     node_cfg.clock = Arc::clone(&clock);
     if let Some(bytes) = wal_rotation_bytes {

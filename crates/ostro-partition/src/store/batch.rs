@@ -165,6 +165,7 @@ impl ApplyBatch<'_> {
             "state::commit"
         )));
         store.gate.commit(b)?;
+        store.enforce_write_buffer()?;
         Ok(())
     }
 }

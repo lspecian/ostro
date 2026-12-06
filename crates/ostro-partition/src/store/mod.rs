@@ -169,6 +169,8 @@ pub struct PartitionStore {
     db: Database,
     ks: [Keyspace; TABLE_COUNT],
     gate: CommitGate,
+    /// [`StoreConfig::write_buffer_size`].
+    write_buffer: Option<u64>,
     /// The derived `x_run_index` keyspace (PF-11-2: not a [`Table`], not in [`TABLES`]).
     index: derived::RunIndex,
 }
@@ -251,7 +253,7 @@ impl PartitionStore {
         let ks: [Keyspace; TABLE_COUNT] = handles
             .try_into()
             .unwrap_or_else(|_| unreachable!("one keyspace per table"));
-        let store = Self::assemble(db, ks, memtable)?;
+        let store = Self::assemble(db, ks, memtable, cfg.write_buffer_size)?;
 
         match meta::read_format_version(store.ks(Table::Meta))? {
             None => {
@@ -292,14 +294,40 @@ impl PartitionStore {
         db: Database,
         ks: [Keyspace; TABLE_COUNT],
         memtable: u64,
+        write_buffer: Option<u64>,
     ) -> Result<Self, StoreError> {
         let index = derived::RunIndex::new(derived::open_keyspace(&db, memtable)?);
         Ok(Self {
             db,
             ks,
             gate: CommitGate::default(),
+            write_buffer,
             index,
         })
+    }
+
+    /// Enforce [`StoreConfig::write_buffer_size`] after a commit: when fjall's write buffer
+    /// (all memtables) exceeds the budget and no flush is outstanding, seal every non-empty
+    /// active memtable; fjall flushes them in the background and frees the journal they pin.
+    /// Called on the apply thread between commits (no batch is in flight). Returns whether
+    /// anything was sealed.
+    pub(crate) fn enforce_write_buffer(&self) -> Result<bool, StoreError> {
+        let Some(budget) = self.write_buffer else {
+            return Ok(false);
+        };
+        if self.db.write_buffer_size() <= budget || self.db.outstanding_flushes() > 0 {
+            return Ok(false);
+        }
+        let mut sealed = false;
+        for ks in self.ks.iter().chain(std::iter::once(&self.index.ks)) {
+            sealed |= ks.rotate_memtable()?;
+        }
+        Ok(sealed)
+    }
+
+    /// fjall's current write buffer size (all memtables of this database), in bytes.
+    pub fn write_buffer_size(&self) -> u64 {
+        self.db.write_buffer_size()
     }
 
     /// Whether partition `p` has a state directory under `data_dir`.

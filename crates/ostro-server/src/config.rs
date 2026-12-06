@@ -76,6 +76,8 @@ pub const SECTIONS: &[&str] = &[
     "tenants",
     "audit",
     "security",
+    // Storage footprint (pre-1.0): journal codec v2 knobs, fjall memory budget, WAL segments.
+    "storage",
 ];
 
 static PARSER: SpanParser = SpanParser::new();
@@ -571,6 +573,8 @@ pub struct ServerConfig {
     pub tenants: TenantsSection,
     pub audit: AuditSection,
     pub security: SecuritySection,
+    // Storage footprint section (pre-1.0).
+    pub storage: StorageSection,
 }
 
 impl ServerConfig {
@@ -685,6 +689,7 @@ impl ServerConfig {
                 "snapshots.keep must be at least 1".into(),
             ));
         }
+        self.storage.validate()?;
         // Phase 6 sections: parse into the bridge types once so every bad value fails at
         // load, naming its section.
         self.secrets.to_bridge()?;
@@ -1154,11 +1159,12 @@ pub struct SnapshotsSection {
     pub interval: FriendlyDuration,
     /// Never snapshot more often than this (default `60s`).
     pub min_interval: FriendlyDuration,
-    /// Snapshot early after this many appended bytes (default 256 MiB). The TOML key is
+    /// Snapshot early after this many appended bytes (default 64 MiB). The TOML key is
     /// `bytes` (P8-D22).
     #[serde(rename = "bytes")]
     pub bytes_threshold: u64,
-    /// Local snapshots kept per partition (default 2).
+    /// Local snapshots kept per partition (default 1; the WAL is trimmed up to the oldest
+    /// kept snapshot).
     pub keep: usize,
 }
 
@@ -1183,6 +1189,108 @@ impl SnapshotsSection {
             min_interval: self.min_interval.get(),
             bytes_threshold: self.bytes_threshold,
             keep: self.keep,
+        }
+    }
+}
+
+/// `[storage] journal_compression`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JournalCompressionSetting {
+    None,
+    Lz4,
+    #[default]
+    Zstd,
+}
+
+/// `[storage]`: journal event codec v2 knobs, the node's fjall memory budget and the WAL
+/// segment size (storage footprint, pre-1.0). See `docs/operations-sizing.md`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageSection {
+    /// Journal effect request bodies over 128 bytes as sha256 + length instead of the bytes
+    /// (journal codec v2; default `true`). The body still reaches the effect sender from the
+    /// live activation; replay recomputes it from the guest.
+    pub elide_request_bodies: bool,
+    /// Compression of large journal events: `zstd` (default), `lz4` or `none`.
+    pub journal_compression: JournalCompressionSetting,
+    /// Smallest encoded journal event that is compressed (default 2048 bytes, minimum 64).
+    pub journal_compression_min_bytes: u64,
+    /// Block cache for the node, split evenly over its partitions (default 128 MiB).
+    pub cache_bytes: u64,
+    /// Memtable budget for the node, split evenly over its partitions (default 256 MiB):
+    /// past a partition's share its memtables are flushed.
+    pub write_buffer_bytes: u64,
+    /// Memtable size per keyspace of newly created state stores (default 4 MiB).
+    pub memtable_bytes: u64,
+    /// WAL segment size per partition (default 64 MiB). Retention deletes only whole
+    /// segments.
+    pub wal_segment_bytes: u64,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        let j = ostro_types::journal::JournalWriteConfig::default();
+        let s = ostro_partition::StoreConfig::default();
+        Self {
+            elide_request_bodies: j.elide_request_bodies,
+            journal_compression: JournalCompressionSetting::Zstd,
+            journal_compression_min_bytes: j.compress_min_bytes as u64,
+            cache_bytes: 128 * MIB,
+            write_buffer_bytes: 256 * MIB,
+            memtable_bytes: s.max_memtable_size,
+            wal_segment_bytes: ostro_partition::node::DEFAULT_WAL_SEGMENT_BYTES,
+        }
+    }
+}
+
+impl StorageSection {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let min = |v: u64, floor: u64, key: &str| {
+            if v < floor {
+                Err(ConfigError::Invalid(format!(
+                    "storage.{key} must be at least {floor}"
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        min(
+            self.journal_compression_min_bytes,
+            64,
+            "journal_compression_min_bytes",
+        )?;
+        min(self.cache_bytes, MIB, "cache_bytes")?;
+        min(self.write_buffer_bytes, MIB, "write_buffer_bytes")?;
+        min(self.memtable_bytes, MIB, "memtable_bytes")?;
+        min(self.wal_segment_bytes, MIB, "wal_segment_bytes")?;
+        Ok(())
+    }
+
+    /// The process-wide journal write config (effective once codec v2 is permitted).
+    pub fn to_journal_write_config(&self) -> ostro_types::journal::JournalWriteConfig {
+        use ostro_types::journal::JournalCompression as C;
+        ostro_types::journal::JournalWriteConfig {
+            elide_request_bodies: self.elide_request_bodies,
+            compression: match self.journal_compression {
+                JournalCompressionSetting::None => C::None,
+                JournalCompressionSetting::Lz4 => C::Lz4,
+                JournalCompressionSetting::Zstd => C::Zstd,
+            },
+            compress_min_bytes: usize::try_from(self.journal_compression_min_bytes)
+                .unwrap_or(usize::MAX),
+        }
+    }
+
+    /// The state store config of one of `partitions` partitions: node budgets split evenly
+    /// (at least 1 MiB each).
+    pub fn to_store_config(&self, partitions: u16) -> ostro_partition::StoreConfig {
+        let p = u64::from(partitions.max(1));
+        ostro_partition::StoreConfig {
+            max_memtable_size: self.memtable_bytes,
+            write_buffer_size: Some((self.write_buffer_bytes / p).max(MIB)),
+            cache_size: (self.cache_bytes / p).max(MIB),
+            ..ostro_partition::StoreConfig::default()
         }
     }
 }

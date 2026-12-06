@@ -1099,7 +1099,12 @@ fn open_raw(path: &Path, cfg: &StoreConfig) -> Result<PartitionStore, SnapshotEr
         .unwrap_or_else(|_| unreachable!("one keyspace per table"));
     // The staging store gets an empty `x_run_index` and no marker (OSNP carries no derived
     // keyspace, PF-11-2): the installed store opens `Rebuilding` and rebuilds from `runs`.
-    Ok(PartitionStore::assemble(db, ks, memtable)?)
+    Ok(PartitionStore::assemble(
+        db,
+        ks,
+        memtable,
+        cfg.write_buffer_size,
+    )?)
 }
 
 /// Installs an OSNP v1 snapshot as the state of partition `p` under `data_dir`
