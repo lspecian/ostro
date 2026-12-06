@@ -18,7 +18,11 @@ Each node's data is split into `P` partitions (`[node] partitions`, default **24
 server profile and the Helm chart, **16** in the dev profile), each with its own write-ahead
 log, state store and single writer. `P` is fixed when the node (or cluster) first starts and
 cannot change afterwards: changing the default does not affect an existing data directory or
-cluster.
+cluster. When `[node] partitions` is not set (no config key, no `OSTRO_NODE__PARTITIONS`), the
+default only sizes a new data directory: a node restarted on an existing directory, and a new
+node joining an existing cluster, take the count recorded in the cluster metadata (a 16-partition
+directory from an older release or from `ostro dev` keeps 16). An explicitly set count that
+differs from the stored one fails startup with `partition count mismatch`.
 
 - A partition is the unit of leadership and of failover in a cluster: a node leads some
   partitions and replicates others ([replication.md](replication.md)). Pick `P` divisible by

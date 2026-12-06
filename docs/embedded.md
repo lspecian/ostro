@@ -74,7 +74,9 @@ place in the crate so it can change without touching the public API.
 An embedded directory opens with `ostro server --data-dir <dir>` and back again, in both directions,
 with no migration (the `embedded_roundtrip` test does exactly this with the real binary). The partition
 count is fixed when the directory is first created (16 by default, `NodeBuilder::partitions` before
-the first open); reopening ignores a different value.
+the first open). Reopening without `NodeBuilder::partitions` keeps the stored count, and so does
+`ostro server` without `[node] partitions` (its default for a new directory is 24); an explicitly
+configured different count fails to start with a partition count mismatch.
 
 ## Growing into a cluster
 

@@ -169,7 +169,8 @@ the balancer spread them (the membership change starts a rejoin burst); `ostro c
 rebalance` starts at once. The server profile creates 24 partitions since 2026-12 (8 / 8 / 8
 leaders on 3 nodes; the former default 16 splits 6 / 5 / 5, so one node carries 12.5 % more
 and finishes last). Partition counts are fixed at creation: an existing data directory or
-cluster keeps its count.
+cluster keeps its count, and a joining node without `[node] partitions` takes the cluster's (an
+explicit different value fails the join with `partition count mismatch`).
 
 ## 4. Graceful handoff and controlled shutdown
 

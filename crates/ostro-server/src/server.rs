@@ -19,7 +19,10 @@
 //!    `Replication`, later the worker protocol), meta over the live transport
 //!    (`MetaHandle::start_with`, a single node is a one-voter group with zero peers), then
 //! 2. `InitCluster` with the bound cluster id (idempotent for the same partition count; a
-//!    different count is a fatal [`ServerError::PartitionCountMismatch`]); the first boot
+//!    different count is a fatal [`ServerError::PartitionCountMismatch`] when
+//!    `node.partitions` was set, and adopted when it is only the profile default, so an
+//!    existing data directory or cluster keeps its count; a joiner does the same against the
+//!    seed's `ClusterInfo`); the first boot
 //!    stores the await-token key, every boot reads it back. The controller and the
 //!    meta-driven assignment source start (meta before partitions, P13-F1 rule 6).
 //!
@@ -171,7 +174,8 @@ pub enum ServerError {
     Meta(#[from] MetaError),
     #[error(
         "partition count mismatch: the cluster metadata was initialised with {stored} partitions, \
-         but node.partitions is {configured} (the partition count is fixed at creation)"
+         but node.partitions is {configured} (the partition count is fixed at creation: set \
+         [node] partitions = {stored}, or leave it unset to keep the existing count)"
     )]
     PartitionCountMismatch { stored: u16, configured: u16 },
     #[error("engine runtime: {0}")]
@@ -409,6 +413,7 @@ async fn start_inner(
         cfg: &cfg,
         data_dir: &data_dir,
         count,
+        adopt_partitions: cfg.node.partitions_defaulted,
         clock: Arc::clone(&clock),
         transport: cluster_transport,
         api_addr: local_addr,
@@ -422,6 +427,10 @@ async fn start_inner(
     // consumer of the configuration sees it.
     let node_id = cluster.node_id();
     cfg.node.node_id = node_id;
+    // An existing data directory or cluster keeps its partition count when `node.partitions`
+    // was not set (the profile default only sizes a new one); every later consumer sees it.
+    let count = cluster.count();
+    cfg.node.partitions = count.get();
     let cluster_id = cluster.cluster_id().to_owned();
     let token_key = cluster.token_key();
     // Meta is shared (the bridge holds it weakly for presign key writes).
@@ -1016,37 +1025,39 @@ pub(crate) async fn init_cluster(
     cluster_id: &str,
     node_id: u64,
     count: PartitionCount,
+    adopt: bool,
     now_ms: u64,
     sealed: Option<&ostro_bridge::secrets::SealedStore>,
-) -> Result<[u8; 32], ServerError> {
-    let configured = count.get();
-    if let Some(stored) = meta
-        .view()
-        .read(|s| s.cluster().map(|c| c.value.partitions))
-        && stored != configured
-    {
-        return Err(ServerError::PartitionCountMismatch { stored, configured });
+) -> Result<(PartitionCount, [u8; 32]), ServerError> {
+    let stored = || {
+        meta.view()
+            .read(|s| s.cluster().map(|c| c.value.partitions))
+    };
+    let mut count = count;
+    if let Some(stored) = stored() {
+        count = crate::cluster::adopt_count(stored, count, adopt)?;
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key)
         .map_err(|e| ServerError::Invariant(format!("OS random source failed: {e}")))?;
     if let Err(e) = meta
-        .init_cluster(cluster_id, node_id, configured, now_ms, key)
+        .init_cluster(cluster_id, node_id, count.get(), now_ms, key)
         .await
     {
-        if let Some(stored) = meta
-            .view()
-            .read(|s| s.cluster().map(|c| c.value.partitions))
-            && stored != configured
-        {
-            return Err(ServerError::PartitionCountMismatch { stored, configured });
+        match stored() {
+            // The cluster exists with another count (it became visible only now).
+            Some(stored) if stored != count.get() => {
+                count = crate::cluster::adopt_count(stored, count, adopt)?;
+            }
+            _ => return Err(e.into()),
         }
-        return Err(e.into());
     }
-    meta.view()
+    let key = meta
+        .view()
         .read(|s| crate::p14::reseal::token_key(s, sealed))
         .map_err(|e| ServerError::Config(e.to_string()))?
-        .ok_or_else(|| ServerError::Invariant("token key missing after InitCluster".into()))
+        .ok_or_else(|| ServerError::Invariant("token key missing after InitCluster".into()))?;
+    Ok((count, key))
 }
 
 /// How long a multi-node server waits at start for its partitions to take a role.

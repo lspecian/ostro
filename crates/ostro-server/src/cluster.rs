@@ -176,13 +176,15 @@ fn resolved_cluster_id(
 
 /// A joiner's await-token key: wait (bounded) until the seed's `ClusterInfo` reached the
 /// local meta, then check the partition count. A sealed key opens with `sealed` (the node's
-/// [`p14::reseal::cluster_store`]); a key this node cannot open fails at once.
+/// [`p14::reseal::cluster_store`]); a key this node cannot open fails at once. Returns the
+/// count to run with ([`adopt_count`]) and the key.
 async fn joined_token_key(
     meta: &MetaHandle,
     count: PartitionCount,
+    adopt: bool,
     wait: Duration,
     sealed: Option<&ostro_bridge::secrets::SealedStore>,
-) -> Result<[u8; 32], ServerError> {
+) -> Result<(PartitionCount, [u8; 32]), ServerError> {
     let mut applied = meta.view().subscribe();
     let read = || {
         meta.view().read(|s| {
@@ -214,13 +216,34 @@ async fn joined_token_key(
             "joining: the cluster metadata did not reach this node within [cluster] join_timeout ({wait:?})"
         )));
     };
-    if stored != count.get() {
-        return Err(ServerError::PartitionCountMismatch {
+    Ok((adopt_count(stored, count, adopt)?, key))
+}
+
+/// The partition count this node runs with, given the one `stored` in the cluster metadata:
+/// the configured `count` when they agree; `stored` when `adopt` (`node.partitions` was not
+/// set, so the profile default yields to the existing cluster); else a fatal mismatch.
+pub(crate) fn adopt_count(
+    stored: u16,
+    count: PartitionCount,
+    adopt: bool,
+) -> Result<PartitionCount, ServerError> {
+    if stored == count.get() {
+        return Ok(count);
+    }
+    match PartitionCount::new(stored) {
+        Some(c) if adopt => {
+            tracing::info!(
+                stored,
+                default = count.get(),
+                "node.partitions not set: keeping the partition count of the existing cluster"
+            );
+            Ok(c)
+        }
+        _ => Err(ServerError::PartitionCountMismatch {
             stored,
             configured: count.get(),
-        });
+        }),
     }
-    Ok(key)
 }
 
 /// First pause of [`boot_propose`] between attempts (doubles up to [`BOOT_RETRY_MAX`]).
@@ -357,6 +380,9 @@ pub struct ClusterStart<'a> {
     pub cfg: &'a ServerConfig,
     pub data_dir: &'a Path,
     pub count: PartitionCount,
+    /// `count` is only the profile default (`node.partitions` not set): an existing
+    /// cluster's stored count replaces it ([`adopt_count`]; [`ClusterServices::count`]).
+    pub adopt_partitions: bool,
     pub clock: Arc<dyn Clock>,
     /// The injected transport (conformance harness); `None` = mTLS TCP.
     pub transport: Option<Arc<dyn ClusterTransport>>,
@@ -431,6 +457,7 @@ impl ClusterServices {
             cfg,
             data_dir,
             count,
+            adopt_partitions,
             clock,
             transport: injected,
             api_addr,
@@ -795,6 +822,7 @@ impl ClusterServices {
                 joined_token_key(
                     &meta,
                     count,
+                    adopt_partitions,
                     cfg.cluster.join_timeout.get(),
                     sealed.as_ref(),
                 )
@@ -803,12 +831,13 @@ impl ClusterServices {
                 // One timestamp for every retry: it tells whether this node's InitCluster
                 // created the record (below).
                 let created_at_ms = clock.now_ms();
-                let key = boot_propose("InitCluster", boot_bound, || {
+                let (count, key) = boot_propose("InitCluster", boot_bound, || {
                     crate::server::init_cluster(
                         &meta,
                         &cluster_id,
                         node_id,
                         count,
+                        adopt_partitions,
                         created_at_ms,
                         sealed.as_ref(),
                     )
@@ -830,7 +859,7 @@ impl ClusterServices {
                     // it once every member is known.
                     warn!(error = %e, "new cluster: finalized level not stamped");
                 }
-                key
+                (count, key)
             };
             let stored = meta
                 .view()
@@ -868,7 +897,7 @@ impl ClusterServices {
             }
             Ok::<_, ServerError>(token_key)
         };
-        let token_key = match init.await {
+        let (count, token_key) = match init.await {
             Ok(k) => k,
             Err(e) => {
                 meta.stop().await;
@@ -945,6 +974,12 @@ impl ClusterServices {
     /// This node's effective id (`[node] node_id`, or the join marker's).
     pub fn node_id(&self) -> u64 {
         self.node_id
+    }
+
+    /// The partition count this node runs with: the configured one, or the existing
+    /// cluster's when it was adopted ([`ClusterStart::adopt_partitions`]).
+    pub fn count(&self) -> PartitionCount {
+        self.count
     }
 
     /// How meta was started this boot (Phase 13, [`p13::boot_mode`]).

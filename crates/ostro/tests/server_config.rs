@@ -57,7 +57,7 @@ fn print_config_defaults() {
     );
     assert_eq!(
         toml_value(&out, "node", "partitions").as_deref(),
-        Some("16"),
+        Some("24"),
         "{out}"
     );
     assert_eq!(

@@ -38,7 +38,9 @@ pub struct NodeBuilder {
 }
 
 impl NodeBuilder {
-    /// Partition count for a new directory (default 16; fixed once the directory exists).
+    /// Partition count for a new directory (default 16; fixed once the directory exists:
+    /// without this call an existing directory keeps its count, with a different count
+    /// opening it fails).
     #[must_use]
     pub fn partitions(mut self, partitions: u16) -> Self {
         self.partitions = Some(partitions);
@@ -92,6 +94,9 @@ impl NodeBuilder {
         let mut cfg = ServerConfig::dev_defaults();
         cfg.node.data_dir = self.dir.clone();
         cfg.node.partitions = self.partitions.unwrap_or(DEFAULT_PARTITIONS);
+        // Without `partitions(..)` an existing directory keeps its count (e.g. one the
+        // server profile created with 24); an explicit conflicting count is an error.
+        cfg.node.partitions_defaulted = self.partitions.is_none();
         cfg.api.listen = self
             .http_listen
             .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));

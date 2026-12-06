@@ -115,6 +115,35 @@ async fn partition_count_mismatch_is_fatal_and_names_both() {
     s.shutdown().await;
 }
 
+/// HA fix 2026-12 (server default 16 -> 24): a `node.partitions` that only is the profile
+/// default (`partitions_defaulted`, no config layer set it) yields to the count an existing
+/// data directory was created with; the node runs with the stored count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn defaulted_partition_count_adopts_the_stored_one() {
+    let dir = tmpfs_dir();
+    let mut s =
+        TestServer::start_cfg(server_config(dir.path(), &ServerOpts::default()), None).await;
+    s.shutdown().await;
+
+    let mut cfg = server_config(
+        dir.path(),
+        &ServerOpts {
+            partitions: 8,
+            ..ServerOpts::default()
+        },
+    );
+    cfg.node.partitions_defaulted = true;
+    let mut s = TestServer::start_cfg(cfg, None).await;
+    s.wait_ready(Duration::from_secs(2)).await;
+    assert_eq!(
+        epochs(&s).len(),
+        4,
+        "the stored 4 partitions, not the default 8"
+    );
+    assert_eq!(s.h().node().slots().len(), 4);
+    s.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ephemeral_dir_on_tmpfs_removed_on_shutdown() {
     let unused = tmpfs_dir();

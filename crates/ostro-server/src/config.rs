@@ -158,13 +158,21 @@ impl<'de> Deserialize<'de> for FriendlyDuration {
 }
 
 /// `[node]`: identity and on-disk layout.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeSection {
     /// Data directory (WAL, state, blobs, meta).
     pub data_dir: PathBuf,
     /// Fixed partition count, bound at the first boot (server profile 24, dev profile 16).
     pub partitions: u16,
+    /// `true` when no configuration layer (file, `OSTRO_NODE__PARTITIONS`) set
+    /// `node.partitions`, so it is only the profile default: it sizes a new data directory,
+    /// and an existing data directory or cluster keeps the count its metadata records
+    /// (adopted at startup). `false` (an explicit value, and every programmatic config) makes
+    /// a conflicting stored count a fatal mismatch. Set by [`load_layered`]; never printed
+    /// or compared.
+    #[serde(skip)]
+    pub partitions_defaulted: bool,
     /// Node id (1 for a single node).
     pub node_id: u64,
     /// Run from a throwaway temp directory (`--ephemeral`, wired in 04-19).
@@ -185,11 +193,31 @@ pub enum DiskMode {
     Ephemeral,
 }
 
+/// Equality ignores `partitions_defaulted` (where a value came from, not the value).
+impl PartialEq for NodeSection {
+    fn eq(&self, o: &Self) -> bool {
+        let Self {
+            data_dir,
+            partitions,
+            partitions_defaulted: _,
+            node_id,
+            ephemeral,
+            disk,
+        } = self;
+        *data_dir == o.data_dir
+            && *partitions == o.partitions
+            && *node_id == o.node_id
+            && *ephemeral == o.ephemeral
+            && *disk == o.disk
+    }
+}
+
 impl Default for NodeSection {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("./ostro-data"),
             partitions: 16,
+            partitions_defaulted: false,
             node_id: 1,
             ephemeral: false,
             disk: DiskMode::Persistent,
@@ -2707,30 +2735,41 @@ pub fn load_layered(
     env: &EnvSource,
     overrides: &Overrides,
 ) -> Result<ServerConfig, ConfigError> {
-    let mut b = Config::builder().add_source(Config::try_from(&base)?);
-    if let Some(path) = file {
-        if explicit_file && !path.is_file() {
-            return Err(ConfigError::FileNotFound(path.to_path_buf()));
-        }
-        b = b.add_source(
-            File::from(path)
-                .format(FileFormat::Toml)
-                .required(explicit_file),
-        );
+    if let Some(path) = file
+        && explicit_file
+        && !path.is_file()
+    {
+        return Err(ConfigError::FileNotFound(path.to_path_buf()));
     }
-    b = b.add_source(
-        Environment::with_prefix(ENV_PREFIX)
-            .prefix_separator("_")
-            .separator(ENV_SEPARATOR)
-            .try_parsing(true)
-            // String-list keys take a comma-separated value (`OSTRO_EGRESS__ALLOW_PRIVATE=
-            // 127.0.0.0/8,::1/128`); every other key stays a scalar (10-17).
-            .list_separator(",")
-            .with_list_parse_key("egress.allow_private")
-            .with_list_parse_key("secrets.old_sealing_key_files")
-            .source(Some(env.sectioned())),
-    );
+    // The file and environment layers (over the profile defaults below; alone for the
+    // `node.partitions` provenance check).
+    let layers = |mut b: config::ConfigBuilder<config::builder::DefaultState>| {
+        if let Some(path) = file {
+            b = b.add_source(
+                File::from(path)
+                    .format(FileFormat::Toml)
+                    .required(explicit_file),
+            );
+        }
+        b.add_source(
+            Environment::with_prefix(ENV_PREFIX)
+                .prefix_separator("_")
+                .separator(ENV_SEPARATOR)
+                .try_parsing(true)
+                // String-list keys take a comma-separated value (`OSTRO_EGRESS__ALLOW_PRIVATE=
+                // 127.0.0.0/8,::1/128`); every other key stays a scalar (10-17).
+                .list_separator(",")
+                .with_list_parse_key("egress.allow_private")
+                .with_list_parse_key("secrets.old_sealing_key_files")
+                .source(Some(env.sectioned())),
+        )
+    };
+    let b = layers(Config::builder().add_source(Config::try_from(&base)?));
     let mut cfg: ServerConfig = b.build()?.try_deserialize()?;
+    cfg.node.partitions_defaulted = layers(Config::builder())
+        .build()?
+        .get::<config::Value>("node.partitions")
+        .is_err();
     if cfg.runs.retention.get().is_zero() {
         return Err(ConfigError::Invalid(
             "runs.retention must be non-zero (terminal runs always expire, D9)".into(),
@@ -2959,6 +2998,43 @@ mod dev_section_tests {
             .is_err(),
             "[dev] keeps deny_unknown_fields"
         );
+    }
+
+    /// HA fix 2026-12: `node.partitions_defaulted` records whether any layer set the key.
+    #[test]
+    fn partitions_defaulted_tracks_whether_a_layer_set_it() {
+        let load = |e: &[(&str, &str)], file: Option<&Path>| {
+            load_layered(
+                ServerConfig::server_defaults(),
+                file,
+                file.is_some(),
+                &env(e),
+                &Overrides::default(),
+            )
+            .expect("load")
+        };
+        let c = load(&[], None);
+        assert!(c.node.partitions_defaulted);
+        assert_eq!(c.node.partitions, SERVER_PARTITIONS);
+        assert_eq!(
+            c,
+            ServerConfig::server_defaults(),
+            "provenance is not compared"
+        );
+        let c = load(&[("OSTRO_NODE__PARTITIONS", "24")], None);
+        assert!(
+            !c.node.partitions_defaulted,
+            "an env value equal to the default is explicit"
+        );
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("ostro.toml");
+        std::fs::write(&f, "[node]\npartitions = 16\n").expect("write");
+        let c = load(&[], Some(&f));
+        assert!(!c.node.partitions_defaulted);
+        assert_eq!(c.node.partitions, 16);
+        std::fs::write(&f, "[node]\nnode_id = 2\n").expect("write");
+        assert!(load(&[], Some(&f)).node.partitions_defaulted);
+        assert!(!ServerConfig::server_defaults().node.partitions_defaulted);
     }
 
     #[test]
