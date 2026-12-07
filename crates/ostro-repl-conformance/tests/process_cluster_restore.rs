@@ -194,6 +194,69 @@ async fn keys(store: &Arc<dyn ObjectStore>) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// The old prefix's keys once it is quiet: SIGKILLed nodes can still have requests on the socket
+/// that the store commits afterwards, so re-list until two consecutive listings ~1 s apart are
+/// identical (keys and sizes), bounded at 10 s. Returns the listing and whether it was quiet.
+async fn quiet_keys(store: &Arc<dyn ObjectStore>) -> (BTreeMap<String, u64>, bool) {
+    const QUIET_MAX: Duration = Duration::from_secs(10);
+    let t0 = Instant::now(); // clock-exempt: test timeout
+    let mut last = keys(store).await;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = keys(store).await;
+        if now == last {
+            return (now, true);
+        }
+        last = now;
+        if t0.elapsed() >= QUIET_MAX {
+            return (last, false);
+        }
+    }
+}
+
+/// Failure-only diagnostics: what changed in the old prefix since the baseline, with the bodies
+/// of changed `head` objects (truncated).
+async fn old_prefix_diff(
+    store: &Arc<dyn ObjectStore>,
+    before: &BTreeMap<String, u64>,
+    after: &BTreeMap<String, u64>,
+) -> String {
+    const BODY_MAX: usize = 400;
+    let mut d = String::new();
+    for (k, v) in before {
+        match after.get(k) {
+            None => {
+                let _ = write!(d, "\n  removed {k} ({v} bytes)");
+            }
+            Some(w) if w != v => {
+                let _ = write!(d, "\n  resized {k} {v} -> {w} bytes");
+            }
+            _ => {}
+        }
+    }
+    for (k, v) in after {
+        if !before.contains_key(k) {
+            let _ = write!(d, "\n  added {k} ({v} bytes)");
+        }
+    }
+    for (k, v) in after {
+        if before.get(k) != Some(v)
+            && k.ends_with("head")
+            && let Ok(Some((body, _))) = store.get(k).await
+        {
+            let text = String::from_utf8_lossy(&body);
+            let cut: String = text.chars().take(BODY_MAX).collect();
+            let more = if text.chars().count() > BODY_MAX {
+                "..."
+            } else {
+                ""
+            };
+            let _ = write!(d, "\n  body of {k}: {cut}{more}");
+        }
+    }
+    d
+}
+
 /// Wait until every partition head and `meta/head` are in the bucket.
 async fn wait_bucket(store: &Arc<dyn ObjectStore>, partitions: u16) -> Result<(), ScenarioFailure> {
     let t0 = Instant::now(); // clock-exempt: test timeout
@@ -485,14 +548,20 @@ async fn original(
     }
     let acks = load.snapshot();
     drop(load);
-    let old_keys = keys(&store).await;
+    // The baseline is taken once the old prefix is quiet, before the restore starts.
+    let (old_keys, quiet) = quiet_keys(&store).await;
     let _ = writeln!(
         out,
-        "original: 3 nodes RF 3, {} acknowledged runs, all killed (SIGKILL) mid-load in {:?}; bucket {} ({} objects)",
+        "original: 3 nodes RF 3, {} acknowledged runs, all killed (SIGKILL) mid-load; bucket {} ({} objects, {} after {:?})",
         acks.len(),
-        t_kill.elapsed(),
         b.label,
-        old_keys.len()
+        old_keys.len(),
+        if quiet {
+            "quiet"
+        } else {
+            "NOT quiet within 10 s, last listing used"
+        },
+        t_kill.elapsed()
     );
     Ok((acks, old_keys))
 }
@@ -712,11 +781,13 @@ async fn restored(
     let _ = writeln!(out, "final checks: {fc}");
 
     // (g) new prefix only.
-    let now_old = keys(&b.open(&b.old_url)).await;
+    let old_store = b.open(&b.old_url);
+    let now_old = keys(&old_store).await;
     if &now_old != old_keys {
+        let diff = old_prefix_diff(&old_store, old_keys, &now_old).await;
         return Err(f(
             "bottomless",
-            "the restored cluster wrote to the old prefix".to_owned(),
+            format!("the restored cluster wrote to the old prefix{diff}"),
         ));
     }
     let new_keys = keys(&b.open(&b.new_url)).await;
