@@ -966,11 +966,39 @@ fn ryw_across_nodes_through_moves(c: &mut InProcCluster) -> BoxFuture<'_, Scenar
         prepare(c).await?;
         let checker = RywChecker::new();
         let lb: Lb = Arc::new(Mutex::new(c.node_ids()));
-        let cfg = load_cfg(c, "moves", 1500, false);
-        let load = tokio::spawn(run_load(clients(c), lb, cfg, checker.clone()));
+        // The workload runs in rounds of 1500 operations. The first round is the scenario as it
+        // always was; a further round (same checker, fresh session names) only starts when a
+        // round ended before the minimum number of moves happened, so every move still happens
+        // under checked traffic, and a fast machine cannot end at the floor by finishing early.
+        const MIN_MOVES: usize = 4;
+        const MOVES_T: Duration = Duration::from_secs(180);
+        let t0 = tokio::time::Instant::now(); // clock-exempt: test timeout
+        let round = |c: &InProcCluster, name: &str| {
+            let cfg = load_cfg(c, name, 1500, false);
+            tokio::spawn(run_load(clients(c), Arc::clone(&lb), cfg, checker.clone()))
+        };
+        let mut load = round(c, "moves");
+        let mut rep = LoadReport::default();
+        let mut rounds = 1usize;
         let (mut handoffs, mut resigns, mut refused) = (0usize, 0usize, Vec::new());
         let mut i = 0usize;
-        while !load.is_finished() {
+        loop {
+            if load.is_finished() {
+                rep.merge(load.await.expect("harness: load task"));
+                if handoffs + resigns >= MIN_MOVES {
+                    break;
+                }
+                if t0.elapsed() > MOVES_T {
+                    return Err(fail(
+                        "handoff",
+                        format!(
+                            "only {handoffs} handoffs and {resigns} resignations happened in {MOVES_T:?} ({rounds} load rounds, refused {refused:?})"
+                        ),
+                    ));
+                }
+                rounds += 1;
+                load = round(c, &format!("moves-r{rounds}"));
+            }
             i += 1;
             let p = (i % c.spec().partitions as usize) as u16;
             let a = published(c, p);
@@ -995,12 +1023,11 @@ fn ryw_across_nodes_through_moves(c: &mut InProcCluster) -> BoxFuture<'_, Scenar
             .await;
             pause(Duration::from_millis(400)).await;
         }
-        let mut rep = load.await.expect("harness: load task");
         println!(
-            "ryw_across_nodes_through_moves: {handoffs} handoffs, {resigns} resignations, {} refused handoffs {refused:?}",
+            "ryw_across_nodes_through_moves: {handoffs} handoffs, {resigns} resignations, {} refused handoffs {refused:?}, {rounds} load rounds",
             refused.len()
         );
-        if handoffs + resigns < 4 {
+        if handoffs + resigns < MIN_MOVES {
             return Err(fail(
                 "handoff",
                 format!("only {handoffs} handoffs and {resigns} resignations happened"),
