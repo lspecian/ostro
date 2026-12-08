@@ -443,7 +443,11 @@ async fn cluster_crash_campaign() {
     let path = report_dir().join("report.txt");
     std::fs::write(&path, &out).expect("write report");
     println!("{out}\nreport: {}", path.display());
-    c.stop().await;
+    // A failing campaign keeps its cluster (user-approved 2026-12-08): the seed-1741 10k
+    // run's la_rule failure was unexaminable because a plain stop here deleted the dirs.
+    let failed = !lost.is_empty() || !dups.is_empty() || final_result.is_err();
+    c.stop_keeping_on_failure(failed, "cluster_crash_campaign")
+        .await;
     assert!(lost.is_empty(), "lost acknowledged runs: {lost:?}");
     assert!(dups.is_empty(), "duplicate journal entries: {dups:?}");
     assert!(final_result.is_ok(), "final checks: {final_result:?}");

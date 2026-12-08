@@ -616,6 +616,6 @@ async fn cluster_campaign_with_membership_and_upgrade_faults() {
         t0.elapsed()
     );
     write_report(TEST, &out);
-    cp.c.stop().await;
+    cp.c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r.expect("cluster_campaign_p13");
 }

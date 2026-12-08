@@ -484,7 +484,8 @@ async fn scenario(b: &Backend, seed: u64, out: &mut String) -> Result<(), Scenar
             for n in old.node_ids() {
                 println!("--- old node {n} log tail ---\n{}", old.log_tail(n, 40));
             }
-            old.stop().await;
+            old.stop_keeping_on_failure(true, &format!("{TEST} (original cluster)"))
+                .await;
             return Err(e);
         }
     };
@@ -512,16 +513,8 @@ async fn scenario(b: &Backend, seed: u64, out: &mut String) -> Result<(), Scenar
         for n in c.node_ids() {
             println!("--- node {n} log tail ---\n{}", c.log_tail(n, 60));
         }
-        if std::env::var_os("OSTRO_KEEP_FAILED").is_some() {
-            let kept = c.stop_keeping_dirs();
-            println!(
-                "kept the failed cluster's directory: {}",
-                kept.keep().display()
-            );
-            return r;
-        }
     }
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r
 }
 

@@ -347,35 +347,40 @@ async fn live_twin_refused(
     Ok(())
 }
 
-/// Stop the load, then the unchanged oracles over everything acknowledged.
+/// Stop the load, then the unchanged oracles over everything acknowledged; hands the
+/// cluster back with the verdict (a failing run keeps its dirs).
 async fn finish(
     s: Setup,
     audit_elections: bool,
     out: &mut String,
-) -> Result<ProcCluster, ScenarioFailure> {
+) -> (ProcCluster, Result<(), ScenarioFailure>) {
     let Setup { c, load, .. } = s;
-    let res = load.finish(RUN_T).await?;
-    let _ = writeln!(out, "load: {}", res.line());
-    res.verdict()?;
-    let oc = outcomes(&c, &res.runs).await;
-    let _ = writeln!(
-        out,
-        "outcomes (acked before, during, after the wipes): {}",
-        oc.line()
-    );
-    oc.verdict()?;
-    let nodes = live(&c);
-    let fc = final_checks(&c, &nodes, &res.acks()).await?;
-    let _ = writeln!(
-        out,
-        "final checks{}: {fc}",
-        if audit_elections {
-            " (incl. ISR-only election audit)"
-        } else {
-            ""
-        }
-    );
-    Ok(c)
+    let r = async {
+        let res = load.finish(RUN_T).await?;
+        let _ = writeln!(out, "load: {}", res.line());
+        res.verdict()?;
+        let oc = outcomes(&c, &res.runs).await;
+        let _ = writeln!(
+            out,
+            "outcomes (acked before, during, after the wipes): {}",
+            oc.line()
+        );
+        oc.verdict()?;
+        let nodes = live(&c);
+        let fc = final_checks(&c, &nodes, &res.acks()).await?;
+        let _ = writeln!(
+            out,
+            "final checks{}: {fc}",
+            if audit_elections {
+                " (incl. ISR-only election audit)"
+            } else {
+                ""
+            }
+        );
+        Ok::<(), ScenarioFailure>(())
+    }
+    .await;
+    (c, r)
 }
 
 #[derive(Clone, Copy)]
@@ -402,17 +407,12 @@ async fn scenario(v: Variant, seed: u64, out: &mut String) -> Result<(), Scenari
                 warn[from..].join("\n")
             );
         }
-        s.c.stop().await;
+        s.c.stop_keeping_on_failure(true, TEST).await;
         return r;
     }
-    let r = finish(s, matches!(v, Variant::Leader), out).await;
-    match r {
-        Ok(c) => {
-            c.stop().await;
-            Ok(())
-        }
-        Err(e) => Err(e),
-    }
+    let (c, r) = finish(s, matches!(v, Variant::Leader), out).await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
+    r
 }
 
 async fn body(v: Variant, s: &mut Setup, out: &mut String) -> Result<(), ScenarioFailure> {

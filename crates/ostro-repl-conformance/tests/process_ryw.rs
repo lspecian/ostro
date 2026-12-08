@@ -185,6 +185,6 @@ async fn ryw_across_processes_through_moves_failover_and_zombie() {
         }
     }
     write_report(TEST, &out);
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r.expect("process_ryw");
 }

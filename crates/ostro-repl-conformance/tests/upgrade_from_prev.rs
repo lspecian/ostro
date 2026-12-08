@@ -133,6 +133,6 @@ async fn rolling_upgrade_from_the_previous_binary() {
         }
     }
     write_report(TEST, &out);
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r.expect("upgrade_from_prev");
 }

@@ -218,7 +218,7 @@ async fn controlled_shutdown_timing() {
         }
     }
     write_report(TEST, &out);
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r.expect("process_shutdown");
 }
 
@@ -403,6 +403,6 @@ async fn controlled_shutdown_followed_partition_stall() {
         }
     }
     write_report(FOLLOWED_TEST, &out);
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), FOLLOWED_TEST).await;
     r.expect("process_shutdown_followed");
 }

@@ -217,6 +217,6 @@ async fn promote_running_single_node_then_kill_it() {
         }
     }
     write_report(TEST, &out);
-    c.stop().await;
+    c.stop_keeping_on_failure(r.is_err(), TEST).await;
     r.expect("process_promotion");
 }

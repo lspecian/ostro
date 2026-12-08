@@ -995,6 +995,24 @@ impl ProcCluster {
         self.kill_all();
         self.root.take().expect("root")
     }
+
+    /// Stop the cluster at the end of a test whose verdict is `failed`: a failing run keeps
+    /// its root (data dirs, node logs) for post-mortem and prints the path, a passing run
+    /// deletes it. Call it before asserting on the verdict: `Drop` keeps the root only while
+    /// panicking, so a plain stop before the assert deleted the evidence of the seed-1741
+    /// 10k campaign's failure (user-approved 2026-12-08).
+    pub async fn stop_keeping_on_failure(self, failed: bool, label: &str) -> Option<PathBuf> {
+        if !failed {
+            ClusterHarness::stop(self).await;
+            return None;
+        }
+        let kept = self.stop_keeping_dirs().keep();
+        println!(
+            "{label}: tier-C cluster kept for post-mortem (logs: node<i>.log): {}",
+            kept.display()
+        );
+        Some(kept)
+    }
 }
 
 impl ProcCluster {

@@ -513,7 +513,8 @@ async fn emulated_rolling_upgrade_under_load_and_faults() {
                 );
             }
         }
-        c.stop().await;
+        c.stop_keeping_on_failure(r.is_err(), &format!("{TEST} iteration {iter}"))
+            .await;
         if let Err(e) = r {
             let _ = writeln!(out, "iteration {iter}: FAIL {e}");
             result = Err(e);
