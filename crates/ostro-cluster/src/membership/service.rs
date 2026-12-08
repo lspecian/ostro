@@ -4,7 +4,9 @@
 //! membership is in use (some `Member` record carries a MemberState, ext 97): a Phase 12
 //! static cluster that never joined or drained a node is left exactly as configured.
 //!
-//! One tick (default every 500 ms, and on every applied meta change):
+//! One tick (default every 500 ms, and on every applied meta change; right away after a
+//! Removed tombstone, then every 50 ms while a Removed member is still in the conf, so the
+//! conf change that takes it out follows the tombstone as soon as it is allowed):
 //!
 //! 1. observe: Member records + MemberState (absent = Active), `raft_detail()` (voters,
 //!    learners, outgoing voters, pending conf change, per-peer progress), the live set
@@ -280,6 +282,25 @@ pub enum TickOutcome {
     Failed(String),
 }
 
+/// Re-tick right after a Removed tombstone (its conf change is the next step).
+const AFTER_REMOVED: Duration = Duration::ZERO;
+/// Re-tick soon after any other write or step.
+const AFTER_CHANGE: Duration = Duration::from_millis(20);
+/// Re-tick period while a Removed member is still in the configuration but no step could be
+/// taken yet (a live quorum or a learner not ready): its conf change follows as soon as
+/// allowed instead of on the next `interval`.
+const REMOVAL_RETRY: Duration = Duration::from_millis(50);
+
+/// The wait before the next tick after `out` (an applied meta change wakes the loop earlier).
+fn next_wait(out: &TickOutcome, removal_pending: bool, interval: Duration) -> Duration {
+    match out {
+        TickOutcome::State(_, MEMBER_REMOVED) => AFTER_REMOVED,
+        TickOutcome::State(..) | TickOutcome::Step(_) => AFTER_CHANGE,
+        _ if removal_pending => REMOVAL_RETRY.min(interval),
+        _ => interval,
+    }
+}
+
 /// Driver state kept across ticks (on the current leader only).
 #[derive(Debug, Default)]
 struct DriverMemory {
@@ -360,17 +381,34 @@ impl MembershipService {
                 if let TickOutcome::Failed(e) = &out {
                     tracing::debug!(error = %e, "membership tick failed; retrying");
                 }
-                let wait = match out {
-                    // Something happened: look again soon.
-                    TickOutcome::State(..) | TickOutcome::Step(_) => Duration::from_millis(20),
-                    _ => svc.cfg.interval,
-                };
+                let wait = next_wait(&out, svc.removal_pending(), svc.cfg.interval);
                 tokio::select! {
                     _ = stop.cancelled() => return,
                     r = applied.changed() => if r.is_err() { return },
                     _ = tokio::time::sleep(wait) => {}
                 }
             }
+        })
+    }
+
+    /// On the meta leader: a Removed member is still in the configuration (its conf change
+    /// is not applied yet).
+    fn removal_pending(&self) -> bool {
+        let d = self.meta.raft_detail();
+        if !d.is_leader {
+            return false;
+        }
+        let in_conf = |id: &u64| {
+            d.voters.contains(id)
+                || d.learners.contains(id)
+                || d.voters_outgoing.contains(id)
+                || d.learners_next.contains(id)
+        };
+        self.meta.view().read(|s| {
+            s.members().any(|m| {
+                matches!(get_member_state(&m.value.ext), Ok(Some(st)) if st.state == MEMBER_REMOVED)
+                    && in_conf(&m.value.node_id)
+            })
         })
     }
 
@@ -579,5 +617,36 @@ impl MembershipService {
             Ok(_) => TickOutcome::Step(step.clone()),
             Err(e) => TickOutcome::Failed(format!("{step:?}: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_retick_is_prompt() {
+        let iv = Duration::from_millis(500);
+        assert_eq!(
+            next_wait(&TickOutcome::State(4, MEMBER_REMOVED), true, iv),
+            Duration::ZERO
+        );
+        assert_eq!(
+            next_wait(&TickOutcome::State(4, MEMBER_ACTIVE), false, iv),
+            AFTER_CHANGE
+        );
+        assert_eq!(
+            next_wait(&TickOutcome::Step(Step::None), false, iv),
+            AFTER_CHANGE
+        );
+        assert_eq!(next_wait(&TickOutcome::Idle, true, iv), REMOVAL_RETRY);
+        assert_eq!(
+            next_wait(&TickOutcome::Failed("x".into()), true, iv),
+            REMOVAL_RETRY
+        );
+        assert_eq!(next_wait(&TickOutcome::Idle, false, iv), iv);
+        assert_eq!(next_wait(&TickOutcome::NotLeader, false, iv), iv);
+        let fast = Duration::from_millis(20);
+        assert_eq!(next_wait(&TickOutcome::Idle, true, fast), fast);
     }
 }

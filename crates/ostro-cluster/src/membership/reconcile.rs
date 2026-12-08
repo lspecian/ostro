@@ -12,7 +12,8 @@
 //! 4. the voter step: the desired voter set `N` is built from the current Active voters
 //!    (the leader first, then live, most caught-up), then caught-up live Active learners, then dead
 //!    Active voters, truncated to `n` = largest odd ≤ min(Active members that are live or
-//!    already voters, `max_voters`) and to the largest odd ≤ the candidates available. If
+//!    already voters, `max_voters`); fewer candidates than `n` (an eligible learner not
+//!    caught up yet) → [`Step::None`]: wait for it rather than shrink. If
 //!    `N ≠ voters`: when the leader itself is not in `N` → [`Step::TransferLeader`] to the
 //!    best caught-up live Active voter; otherwise one [`Step::Joint`] (transition Auto)
 //!    adding `N \ voters`, removing Removed voters and demoting the rest — provided the
@@ -215,7 +216,15 @@ fn voter_step(ctx: &Ctx<'_>, voters: &BTreeSet<u64>, learners: &BTreeSet<u64>) -
         .chain(&stay_dead)
         .copied()
         .collect();
-    let n = largest_odd_at_most(eligible.min(max).min(cands.len()));
+    let target = largest_odd_at_most(eligible.min(max));
+    if cands.len() < target {
+        // An eligible live Active learner is not caught up yet (lagging, snapshot pending):
+        // wait for it instead of shrinking to the candidates at hand (3 voters with one
+        // Removed and a lagging learner would otherwise become 1 voter and demote a healthy
+        // one, only to grow back once the learner caught up).
+        return None;
+    }
+    let n = target;
     if n == 0 {
         return None;
     }

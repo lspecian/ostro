@@ -140,6 +140,64 @@ fn removing_a_voter_shrinks_3_to_1() {
 }
 
 #[test]
+fn removing_a_voter_waits_for_a_lagging_learner() {
+    // 3 voters, one Removed, a live Active learner not caught up yet: wait for it (then
+    // replace), never shrink to 1 voter by demoting the healthy voter 2.
+    let lagging = |snap: bool, matched: u64| MemberObs {
+        pending_snapshot: snap,
+        ..m(4, MEMBER_ACTIVE, true, matched)
+    };
+    for l in [
+        lagging(false, COMMIT - LAG - 1),
+        lagging(true, COMMIT),
+        lagging(false, 0),
+    ] {
+        let i = input(
+            &[1, 2, 3],
+            &[4],
+            vec![active(1), active(2), m(3, MEMBER_REMOVED, true, COMMIT), l],
+        );
+        assert_eq!(next(&i), Step::None);
+    }
+    // A live Active member not yet a learner: it is added as a learner first.
+    let i = input(
+        &[1, 2, 3],
+        &[],
+        vec![
+            active(1),
+            active(2),
+            m(3, MEMBER_REMOVED, true, COMMIT),
+            active(4),
+        ],
+    );
+    assert_eq!(next(&i), Step::AddLearner(4));
+    // Caught up: one replacing joint change.
+    let i = input(
+        &[1, 2, 3],
+        &[4],
+        vec![
+            active(1),
+            active(2),
+            m(3, MEMBER_REMOVED, true, COMMIT),
+            active(4),
+        ],
+    );
+    assert_eq!(next(&i), joint(&[4], &[3], &[]));
+    // A dead learner is not eligible: the designed 3 -> 1 shrink still happens.
+    let i = input(
+        &[1, 2, 3],
+        &[4],
+        vec![
+            active(1),
+            active(2),
+            m(3, MEMBER_REMOVED, true, COMMIT),
+            m(4, MEMBER_ACTIVE, false, 0),
+        ],
+    );
+    assert_eq!(next(&i), joint(&[], &[3], &[2]));
+}
+
+#[test]
 fn removal_needs_a_live_quorum_of_the_remaining_voters() {
     let i = input(
         &[1, 2, 3],
