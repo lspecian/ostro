@@ -11,5 +11,5 @@ crate-type = ["cdylib"]
 # exactly, matching ostro-sdk. Base64 is a local helper (no extra dependency).
 [dependencies]
 ostro-sdk = { path = "../../sdks/rust/ostro-sdk" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
