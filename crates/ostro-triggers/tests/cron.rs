@@ -643,3 +643,26 @@ fn empty_field_is_rejected_fast() {
         );
     }
 }
+
+/// Fuzz finding (nightly 48069157442, `cron_expr` timeout): the latest fire of a schedule whose
+/// only past fires are dense and ancient (Sundays of year 1) was found by walking every fire
+/// from year 1 forward. The search is bisected now: bounded however dense the fires are.
+#[test]
+fn latest_at_or_before_is_fast_for_dense_ancient_fires() {
+    let spec = CronSpec::parse("* */2 * * * 0 */3020", "").expect("parses");
+    let started = std::time::Instant::now();
+    for t in [1_767_225_600_000, 0, -1] {
+        let p = spec.latest_at_or_before(t).expect("year 1 has fires");
+        assert!(p <= t);
+        // The latest fire is the last one of year 1's last Sunday, and it is a forward fire.
+        assert_eq!(spec.next_after(p - 1), Some(p));
+        assert!(spec.next_after(p).is_none_or(|n| n > t));
+    }
+    let (fires, _) = spec.fires_in(1_767_225_600_000, 1_767_225_600_000 + 86_400_000, 64);
+    assert!(fires.is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+}

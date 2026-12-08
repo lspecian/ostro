@@ -389,7 +389,7 @@ impl CronSpec {
     /// croner's backward search proposes a candidate `p`; it is accepted only if the forward
     /// search agrees (`p` is a forward fire and the next forward fire is past `t_ms`), so the
     /// result is always consistent with [`Self::next_after`] iteration even around DST
-    /// transitions. Otherwise an expanding backward window (1 min, doubling) is scanned forward.
+    /// transitions. Otherwise the forward search is bisected (see [`Self::latest_by_window`]).
     /// Both paths do bounded work regardless of how far back the previous fire is.
     fn raw_latest_at_or_before(&self, t_ms: i64) -> Option<i64> {
         if let Some(p) = self.raw_prev_at_or_before(t_ms)
@@ -401,27 +401,32 @@ impl CronSpec {
         self.latest_by_window(t_ms)
     }
 
-    /// Fallback for [`Self::raw_latest_at_or_before`]: windows of 1 min, 2 min, 4 min, ...
-    /// before `t_ms`, each scanned forward with `next_after`; stops at croner's lower year
-    /// limit.
+    /// Fallback for [`Self::raw_latest_at_or_before`]: bisects the forward search. With
+    /// `P(m) = next_after(m) <= t_ms` (true below the latest fire, false from it on), the
+    /// largest `m` with `P(m)` is one before the latest fire. About 47 forward searches for the
+    /// whole representable range, however dense the fires are (a linear scan of a dense
+    /// year-1 schedule such as `* */2 * * * 0 */3020` took seconds under a sanitizer).
     fn latest_by_window(&self, t_ms: i64) -> Option<i64> {
         // croner searches no earlier than year 1; jiff 0.2 no earlier than -9999.
         const LOWEST_MS: i64 = -62_135_596_800_000; // 0001-01-01T00:00:00Z
-        let mut width: i64 = 60_000;
-        loop {
-            let lo = t_ms.saturating_sub(width).max(LOWEST_MS);
-            if let Some(first) = self.raw_next_after(lo).filter(|&f| f <= t_ms) {
-                let mut last = first;
-                while let Some(n) = self.raw_next_after(last).filter(|&f| f <= t_ms) {
-                    last = n;
-                }
-                return Some(last);
-            }
-            if lo == LOWEST_MS {
-                return None;
-            }
-            width = width.saturating_mul(2);
+        if t_ms < LOWEST_MS {
+            return None;
         }
+        let in_range = |m: i64| self.raw_next_after(m).is_some_and(|f| f <= t_ms);
+        if !in_range(LOWEST_MS) {
+            return None;
+        }
+        // Invariant: P(lo) holds, P(hi) does not (`next_after(t_ms) > t_ms` always).
+        let (mut lo, mut hi) = (LOWEST_MS, t_ms);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if in_range(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        self.raw_next_after(lo).filter(|&f| f <= t_ms)
     }
 }
 
