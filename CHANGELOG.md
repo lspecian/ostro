@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased (1.1)
+## 1.0.0-rc.2 (release candidate, pre-release)
+
+Second 1.0 release candidate: fixes and new defaults from benchmarking agent workloads against
+other durable-execution systems, plus fixes found by the Phase 12 and 13 crash campaigns.
+
+### Upgrading from 1.0.0-rc.1
+- **Downgrade to rc.1 is unsafe once codec v2 data is written.** A cluster writes journal codec
+  v2 as soon as every member runs rc.2; rc.1 cannot read those events. Keep a backup of rc.1
+  data dirs if you may need to roll back, and roll back before the last member upgrades.
+- Existing data directories and clusters keep their partition count; only new ones get 24.
+- New server defaults (slots, parks, memory budget auto, `[storage]`) apply on restart; set
+  the old values explicitly to keep the rc.1 behaviour.
+
 
 ### Executor slots and in-flight effects
 - Fix: an activation parked hot on an in-flight effect (or a timer within `hot_wait`) held its
@@ -69,7 +81,16 @@
   `ostro_partition_leaders`, `ostro_cluster_partition_leaders`, handoff drain metrics;
   `ostro_isr_size` now reports the published ISR ([docs/metrics.md](docs/metrics.md)).
 
-## 1.0.0-rc.1 (release candidate, local tag; not published)
+### Fixes
+- Membership: removing a voter while a learner still lagged could shrink a 3-voter partition
+  group to 1 voter; reconcile now waits until enough caught-up candidates exist. A conf change
+  follows a `Removed` tombstone promptly instead of on the next periodic tick.
+- A peer connection dropped mid-body while forwarding a request now returns 503 Unavailable
+  (retryable) instead of 500.
+- Cron: finding the latest fire at or before an instant bisects instead of walking every
+  fire, so dense schedules far in the past no longer take minutes.
+
+## 1.0.0-rc.1 (release candidate, pre-release)
 
 First 1.0 release candidate. Everything that can be proven on a developer machine and on
 the dedicated CI machine is proven; the human acceptance paths that remain open before
