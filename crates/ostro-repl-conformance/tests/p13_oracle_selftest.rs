@@ -324,6 +324,50 @@ fn removed_id_returning_detected() {
     assert!(r.mentions("re-written as not removed"), "{r}");
 }
 
+/// The driver writes the tombstone one tick before the conf change that takes the node out
+/// (cluster_campaign_p13 seed 1919, 2026-12-07): samples showing node 4 removed while still
+/// a voter are the removal in progress, not a return.
+fn tombstone_then_out_of_conf() -> Vec<StatusSample> {
+    let m = |four: &'static str| vec![(1, "active"), (2, "active"), (3, "active"), (4, four)];
+    vec![
+        sample(0, status(&[2, 3, 4], &[], &m("active"))),
+        sample(60, status(&[2, 3, 4], &[], &m("removed"))),
+        sample(120, status(&[2, 3, 4], &[], &m("removed"))),
+        sample(180, status(&[2, 3, 4], &[], &m("removed"))),
+        sample(240, status(&[1, 2, 3], &[2, 3, 4], &m("removed"))),
+        sample(300, status(&[1, 2, 3], &[], &m("removed"))),
+        sample(360, status(&[1, 2, 3], &[], &m("removed"))),
+    ]
+}
+
+#[test]
+fn tombstone_before_the_conf_change_is_not_a_return() {
+    let r = removed_never_return(&BTreeMap::new(), &tombstone_then_out_of_conf());
+    assert!(r.is_ok(), "{r}");
+}
+
+#[test]
+fn removed_and_out_of_conf_then_back_detected() {
+    let m = vec![(1, "active"), (2, "active"), (3, "active"), (4, "removed")];
+    for back in [
+        status(&[2, 3, 4], &[], &m),
+        status(&[1, 2, 3], &[1, 2, 4], &m),
+        status(&[1, 2, 3], &[], &[(4, "active")]),
+    ] {
+        let mut statuses = tombstone_then_out_of_conf();
+        statuses.push(sample(420, back));
+        let r = removed_never_return(&BTreeMap::new(), &statuses);
+        assert!(r.mentions("node 4 (removed by 300ms) is back"), "{r}");
+    }
+    // A learner listing after leaving the conf is a return too.
+    let mut statuses = tombstone_then_out_of_conf();
+    let mut st = status(&[1, 2, 3], &[], &m);
+    st.learners = vec![4];
+    statuses.push(sample(420, st));
+    let r = removed_never_return(&BTreeMap::new(), &statuses);
+    assert!(r.mentions("node 4 (removed by 300ms) is back"), "{r}");
+}
+
 #[test]
 fn stuck_joint_state_detected() {
     let statuses = vec![

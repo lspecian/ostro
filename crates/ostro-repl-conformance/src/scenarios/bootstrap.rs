@@ -13,16 +13,16 @@
 //! for the hourly cadence. The `install::` failpoint kill loop is 12-12's unit test.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use ostro_meta::PartitionAssignment;
 use ostro_partition::leader::snapshot::snapshot_dir;
 use ostro_types::{Offset, PartitionId};
-use tokio::time::Instant;
 
 use super::placement::support::{
-    ACK_T, CHANGE_T, LAG_MAX, append_acked, deploy, fail, final_checks_with, harness, pause, poll,
+    ACK_T, CHANGE_T, LAG_MAX, append_acked, deploy, fail, final_checks_with, harness,
     published_all, scan, settle, wait_assignment, wait_completed,
 };
 use super::placement::{LONG_DEADLINE, Run};
@@ -282,17 +282,70 @@ fn node_behind_log_start_reinstalls(c: &mut InProcCluster) -> BoxFuture<'_, Scen
 }
 
 /// The partition (and its leader) whose snapshot stream to node 3 is being staged: an
-/// `.incoming-*` file with bytes in node 3's snapshot dir.
-fn staging(c: &InProcCluster, parts: &[PartitionAssignment]) -> Option<(u16, u64)> {
-    let root = c.node_disk(LATE).root;
-    parts.iter().find_map(|a| {
-        let dir = snapshot_dir(&root, PartitionId(a.partition));
-        let staged = std::fs::read_dir(&dir).ok()?.flatten().any(|e| {
-            e.file_name().to_string_lossy().starts_with(".incoming-")
-                && e.metadata().is_ok_and(|m| m.len() > 0)
-        });
-        staged.then_some((a.partition, a.leader))
+/// `.incoming-*` file with bytes in node 3's snapshot dir under `root`.
+fn staging(root: &Path, parts: &[(u16, u64)]) -> Option<(u16, u64)> {
+    parts.iter().copied().find(|(p, _)| {
+        let dir = snapshot_dir(root, PartitionId(*p));
+        std::fs::read_dir(&dir).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.file_name().to_string_lossy().starts_with(".incoming-")
+                    && e.metadata().is_ok_and(|m| m.len() > 0)
+            })
+        })
     })
+}
+
+/// A thread (started before node 3's restart) that polls node 3's staging files until
+/// [`STAGE_T`]; on the first staged stream it cuts the link between node 3 and that
+/// partition's leader, holds the cut for `LAG_MAX / 4`, heals node 3 and returns
+/// `(partition, leader)`. It never waits on the cluster, so the restart may still be booting.
+fn spawn_cut_watcher(
+    c: &InProcCluster,
+    parts: &[PartitionAssignment],
+) -> std::thread::JoinHandle<Option<(u16, u64)>> {
+    let root = c.node_disk(LATE).root;
+    let faults = Arc::clone(c.net().faults());
+    // The current leaders (`parts` may predate failovers since node 3's kill).
+    let now = published_all(c);
+    let parts: Vec<(u16, u64)> = parts
+        .iter()
+        .map(|a| {
+            let leader = now
+                .iter()
+                .find(|x| x.partition == a.partition)
+                .map_or(a.leader, |x| x.leader);
+            (a.partition, leader)
+        })
+        .collect();
+    std::thread::spawn(move || {
+        // clock-exempt: test deadline
+        let end = std::time::Instant::now() + STAGE_T;
+        // clock-exempt: test deadline
+        while std::time::Instant::now() < end {
+            if let Some((p, from)) = staging(&root, &parts) {
+                faults.partition(LATE, from);
+                std::thread::sleep(LAG_MAX / 4);
+                faults.heal(LATE);
+                return Some((p, from));
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        None
+    })
+}
+
+/// Partition `p` installed on node 3: an installed `.osnap` in its snapshot dir (node 3 came
+/// back with no data and takes no snapshot of its own this early) or node 3 back in the ISR.
+fn installed_on_late(c: &InProcCluster, p: u16) -> bool {
+    let dir = snapshot_dir(&c.node_disk(LATE).root, PartitionId(p));
+    let osnap = std::fs::read_dir(&dir).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".osnap"))
+    });
+    osnap
+        || published_all(c)
+            .iter()
+            .any(|a| a.partition == p && a.isr.contains(&LATE))
 }
 
 /// Like the empty-node case, but the links between node 3 and the leader it is installing
@@ -307,39 +360,34 @@ fn install_stream_cut_resumes(c: &mut InProcCluster) -> BoxFuture<'_, ScenarioRe
         acks.extend(load(c, 10).await?);
         let parts = late_partitions(c);
         trim_above(c, &parts, |_| Offset::ZERO).await?;
+        // The install starts while node 3 boots and can finish within milliseconds, so the
+        // watcher runs from before the restart, polls the staging files at 100 µs and cuts
+        // (then heals) the link itself the moment a stream is being staged.
+        let watcher = spawn_cut_watcher(c, &parts);
         restart_or_panic(c.restart(LATE).await, LATE);
-        // clock-exempt: test deadline
-        let end = Instant::now() + STAGE_T;
-        let mut cut = None;
-        while Instant::now() < end {
-            if let Some(found) = staging(c, &parts) {
-                cut = Some(found);
-                break;
-            }
-            // clock-exempt: tight poll for the staging file
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        let cut = tokio::task::spawn_blocking(move || watcher.join())
+            .await
+            .unwrap_or_else(|e| panic!("harness: staging watcher task: {e}"))
+            .unwrap_or_else(|_| panic!("harness: staging watcher panicked"));
         let Some((p, from)) = cut else {
-            let caught_up = poll(Duration::from_millis(1), || {
-                parts
-                    .iter()
-                    .all(|a| log_start(c, LATE, a.partition).is_ok_and(|s| s > Offset::ZERO))
-                    .then_some(())
-            })
-            .await;
-            if caught_up.is_some() {
+            let installed: Vec<u16> = parts
+                .iter()
+                .map(|a| a.partition)
+                .filter(|p| installed_on_late(c, *p))
+                .collect();
+            if installed.len() == parts.len() {
                 panic!(
-                    "harness: every install finished before a staged snapshot stream was observed; the cut could not land mid-stream"
+                    "harness: every install finished before a staged snapshot stream was observed (node {LATE} holds an installed snapshot or is back in the ISR of partitions {installed:?}); the cut could not land mid-stream"
                 );
             }
             return Err(fail(
                 "bootstrap",
-                format!("node {LATE} never started staging a snapshot within {STAGE_T:?}"),
+                format!(
+                    "node {LATE} never started staging a snapshot within {STAGE_T:?} (installed or back in the ISR: partitions {installed:?} of {:?})",
+                    parts.iter().map(|a| a.partition).collect::<Vec<_>>()
+                ),
             ));
         };
-        c.partition(LATE, from);
-        pause(LAG_MAX / 4).await;
-        c.heal(LATE);
         tracing::info!(partition = p, leader = from, "cut node 3's snapshot stream");
         rejoined_by_install(c, &parts, |_| Offset::ZERO, &mut acks).await?;
         wait_assignment(c, p, "led and replicated after the cut", CHANGE_T, |x| {

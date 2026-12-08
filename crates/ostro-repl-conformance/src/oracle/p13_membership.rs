@@ -2,13 +2,13 @@
 //!
 //! | oracle | inputs | checks |
 //! |--------|--------|--------|
-//! | [`removed_never_return`] | offline meta logs ([`MetaLogDump`] per node), status samples | a removed id never reappears: not in the persisted `ConfState` voters / learners, not in any ISR or as a leader after its tombstone, never re-written as a non-removed member, never back in a later status (voters, learners, outgoing, non-removed state) |
+//! | [`removed_never_return`] | offline meta logs ([`MetaLogDump`] per node), status samples | a removed id never reappears: not in the persisted `ConfState` voters / learners, not in any ISR or as a leader after its tombstone, never re-written as a non-removed member, never back in a status (voters, learners, outgoing, non-removed state) after one showed it removed and out of the configuration |
 //! | [`joint_left_within`] | status samples | `voters_outgoing` is empty again within the limit (5 s in the scenarios) of entering a joint configuration |
 //! | [`voters_odd`] | status samples | the voter count is odd in every non-joint sample |
 //!
 //! The removed set comes from the committed meta log (a `Put(Member)` whose ext tag 97 says
 //! `MEMBER_REMOVED` and that applied `Ok`, or a tombstone already in the snapshot) and from
-//! any status sample that showed the member `removed`.
+//! any status sample that showed the member `removed` and out of the configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -146,9 +146,12 @@ pub fn removed_never_return(
             }
         }
     }
-    // Status series: once a sample showed the member removed, no later sample may list it
-    // as a voter / learner / outgoing voter or in another state. (Samples cannot be ordered
-    // against meta indexes; the meta-log checks above cover the tombstoned ids.)
+    // Status series: once a sample showed the member removed AND out of the configuration
+    // (no voter / learner / outgoing voter), no later sample may list it in the
+    // configuration or in another state. The driver writes the tombstone one tick before
+    // the conf change that takes the node out, so a sample in between (removed, still a
+    // voter) does not start the clock. (Samples cannot be ordered against meta indexes; the
+    // meta-log checks above cover the tombstoned ids.)
     let mut seen_removed: BTreeMap<u64, Duration> = BTreeMap::new();
     for s in statuses {
         let st = &s.status;
@@ -168,8 +171,12 @@ pub fn removed_never_return(
             }
         }
         for m in &st.members {
-            if m.state == "removed" {
-                seen_removed.entry(m.node_id).or_insert(s.at);
+            let id = m.node_id;
+            let in_conf = st.voters.contains(&id)
+                || st.learners.contains(&id)
+                || st.voters_outgoing.contains(&id);
+            if m.state == "removed" && !in_conf {
+                seen_removed.entry(id).or_insert(s.at);
             }
         }
     }
