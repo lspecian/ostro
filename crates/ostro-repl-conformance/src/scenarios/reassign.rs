@@ -324,12 +324,13 @@ pub(super) async fn reassign_oracles(c: &InProcCluster, acks: &[Ack]) -> Scenari
     let dump = read_dump(c, leader);
     // 13-18: the audits continue from the snapshot state when the log was compacted
     // (13-09 note): `la_rule::check_from`, `election::isr_only_from`.
-    for v in &views {
-        for p in 0..c.spec().partitions {
-            la_rule::check_from(v, PartitionId(p), &dump.snapshot_state, &dump.entries)
-                .into_result()?;
-        }
-    }
+    la_rule::check_all_from(
+        &views,
+        c.spec().partitions,
+        &dump.snapshot_state,
+        &dump.entries,
+    )
+    .into_result()?;
     election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
 }
 

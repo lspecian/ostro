@@ -314,6 +314,52 @@ async fn la_rule_reports_an_announcement_by_the_wrong_node() {
     assert!(bad.mentions("no leader for epoch 3"), "{bad}");
 }
 
+/// `check_all_from` lists every failing (node, partition) log, totals first, bounded per log
+/// (2026-12-08: the end-of-scenario LA rule no longer stops at the first failing log).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn la_rule_check_all_from_collects_every_failing_log() {
+    let meta = replay(vec![
+        init(2),
+        MetaCommand::SetPartitionLeader {
+            partition: 0,
+            epoch: 1,
+            leader: 1,
+            isr: vec![1],
+        },
+        MetaCommand::SetPartitionLeader {
+            partition: 1,
+            epoch: 1,
+            leader: 1,
+            isr: vec![1],
+        },
+    ]);
+    // Node 1: p0 good, p1 announces 5 epochs meta never committed. Node 2: p0 wrong node.
+    let n1 = tempfile::tempdir().expect("dir");
+    write_log(n1.path(), PartitionId(0), vec![(1, vec![la(1, 1)])]).await;
+    write_log(
+        n1.path(),
+        PartitionId(1),
+        (1..=5).map(|e| (e, vec![la(e, 1)])).collect(),
+    )
+    .await;
+    let n2 = tempfile::tempdir().expect("dir");
+    write_log(n2.path(), PartitionId(0), vec![(1, vec![la(1, 2)])]).await;
+    write_log(n2.path(), PartitionId(1), vec![(1, vec![la(1, 1)])]).await;
+    let views = [view(1, &n1), view(2, &n2)];
+    let r = la_rule::check_all_from(&views, 2, &MetaState::default(), &meta);
+    assert!(
+        r.violations[0].starts_with(
+            "5 violations over 2 of 4 (node, partition) logs: node 1 p1 (4), node 2 p0 (1)"
+        ),
+        "{r}"
+    );
+    assert!(r.mentions("node 1 partition 1: … and 1 more"), "{r}");
+    assert!(r.mentions("node 2 partition 0 epoch 1"), "{r}");
+    assert_eq!(r.violations.len(), 1 + la_rule::PER_LOG + 1 + 1, "{r}");
+    let ok = la_rule::check_all_from(&views[..1], 1, &MetaState::default(), &meta);
+    assert!(ok.is_ok(), "{ok}");
+}
+
 // ---------------------------------------------------------------------------------------
 // election
 // ---------------------------------------------------------------------------------------

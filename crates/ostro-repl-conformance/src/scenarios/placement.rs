@@ -769,12 +769,13 @@ pub(crate) mod support {
         };
         acked_on_disk_with(&views, &acks, c.spec().min_insync, in_state).into_result()?;
         let dump = meta_dump(c);
-        for v in &views {
-            for p in 0..c.spec().partitions {
-                la_rule::check_from(v, PartitionId(p), &dump.snapshot_state, &dump.entries)
-                    .into_result()?;
-            }
-        }
+        la_rule::check_all_from(
+            &views,
+            c.spec().partitions,
+            &dump.snapshot_state,
+            &dump.entries,
+        )
+        .into_result()?;
         election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
     }
 

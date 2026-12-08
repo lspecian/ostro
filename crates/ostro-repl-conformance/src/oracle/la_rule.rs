@@ -7,14 +7,18 @@
 //! election to leader 0, i.e. offline, names nobody). A log that starts above offset 0 may
 //! begin mid-epoch; its first epoch is checked only when it does start with an announcement.
 //!
-//! **Compacted meta logs (13-18, held for approval).** After a learner joins, the meta leader
-//! compacts its log into a snapshot (13-05), so the `ElectLeader` entries of early epochs
+//! **Compacted meta logs (13-18, held for approval).** Every node's meta Raft log is compacted
+//! into a snapshot every `snapshot_every` (10,000) applied entries and after a learner joins
+//! (13-05), so the `ElectLeader` entries of early epochs
 //! exist only in the snapshot state, which keeps each partition's *current* epoch and leader.
 //! [`check_from`] / [`check_scan_from`] take that snapshot state: its partition record gives
 //! the leader of the snapshot's epoch `S` (checked strictly), epochs `< S` that are not in
 //! the remaining log were compacted and cannot be measured (skipped and counted, like the
 //! mid-epoch rule), and every epoch `> S` must be in the log (strict, as before). An empty
-//! snapshot state is the old rule exactly ([`check`], [`check_scan`]).
+//! snapshot state is the old rule exactly ([`check`], [`check_scan`]); it fails on any
+//! compacted meta log whose snapshot epoch lies above a log's oldest retained epoch (the
+//! seed-1741 10k campaign's false la_rule failure, 2026-12-07), so end-of-scenario checks use
+//! [`check_all_from`].
 
 use std::collections::BTreeMap;
 
@@ -99,6 +103,72 @@ pub fn check_from(
             r
         }
     }
+}
+
+/// Violations listed per failing (node, partition) log by [`check_all_from`].
+pub const PER_LOG: usize = 3;
+/// Failing logs listed in detail by [`check_all_from`] (the rest are counted).
+pub const MAX_LOGS: usize = 6;
+
+/// [`check_from`] over every view and partition `0..partitions`, collecting every failing
+/// (node, partition) log before failing instead of stopping at the first (2026-12-08). The
+/// report leads with the totals (so a truncated [`Report::into_result`] detail keeps them),
+/// then the first [`PER_LOG`] violations of the first [`MAX_LOGS`] failing logs.
+pub fn check_all_from(
+    views: &[DataDirView],
+    partitions: u16,
+    snapshot: &MetaState,
+    meta_log: &[MetaLogEntry],
+) -> Report {
+    let mut failing: Vec<(u64, u16, Vec<String>)> = Vec::new();
+    let mut checked = 0usize;
+    for v in views {
+        for p in 0..partitions {
+            checked += 1;
+            let r = check_from(v, PartitionId(p), snapshot, meta_log);
+            if !r.is_ok() {
+                failing.push((v.node, p, r.violations));
+            }
+        }
+    }
+    let mut report = Report::new("la_rule");
+    if failing.is_empty() {
+        return report;
+    }
+    let total: usize = failing.iter().map(|(_, _, v)| v.len()).sum();
+    report.violation(format!(
+        "{total} violations over {} of {checked} (node, partition) logs: {}",
+        failing.len(),
+        {
+            let mut names: Vec<String> = failing
+                .iter()
+                .take(24)
+                .map(|(n, p, v)| format!("node {n} p{p} ({})", v.len()))
+                .collect();
+            if failing.len() > 24 {
+                names.push("…".to_owned());
+            }
+            names.join(", ")
+        }
+    ));
+    for (n, p, v) in failing.iter().take(MAX_LOGS) {
+        for x in v.iter().take(PER_LOG) {
+            report.violation(x.clone());
+        }
+        if v.len() > PER_LOG {
+            report.violation(format!(
+                "node {n} partition {p}: … and {} more",
+                v.len() - PER_LOG
+            ));
+        }
+    }
+    if failing.len() > MAX_LOGS {
+        report.violation(format!(
+            "… and {} more failing logs (listed in the totals above)",
+            failing.len() - MAX_LOGS
+        ));
+    }
+    report
 }
 
 /// [`check`] over an existing scan.

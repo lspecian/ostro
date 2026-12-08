@@ -1130,12 +1130,13 @@ pub async fn final_checks(
     let dump = best_dump(c);
     // 13-18: the audits continue from the snapshot state when the log was compacted (a
     // learner join compacts it): `la_rule::check_from`, `election::isr_only_from`.
-    for v in &views {
-        for p in 0..c.spec().partitions {
-            la_rule::check_from(v, PartitionId(p), &dump.snapshot_state, &dump.entries)
-                .into_result()?;
-        }
-    }
+    la_rule::check_all_from(
+        &views,
+        c.spec().partitions,
+        &dump.snapshot_state,
+        &dump.entries,
+    )
+    .into_result()?;
     election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()?;
     Ok(format!(
         "replica identity, acked on disk ({} acks over {} nodes), LA rule, ISR-only elections: pass (meta snapshot index {}, {} log entries)",

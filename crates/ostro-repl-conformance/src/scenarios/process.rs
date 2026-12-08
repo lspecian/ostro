@@ -1028,11 +1028,17 @@ pub mod tools {
         let count = PartitionCount::new(c.spec().partitions).expect("partitions > 0");
         acked_on_disk_copies(&views, acks, c.spec().min_insync, count).into_result()?;
         let dump = best_dump(c);
-        for v in &views {
-            for p in 0..c.spec().partitions {
-                la_rule::check(v, PartitionId(p), &dump.entries).into_result()?;
-            }
-        }
+        // Every node compacts its meta log into a snapshot every 10,000 entries, so the LA
+        // rule continues from the snapshot state (13-18) and lists every failing log
+        // (user-approved 2026-12-08: the seed-1741 10k campaign's la_rule failure was the
+        // compaction-unaware `la_rule::check` here).
+        la_rule::check_all_from(
+            &views,
+            c.spec().partitions,
+            &dump.snapshot_state,
+            &dump.entries,
+        )
+        .into_result()?;
         election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
     }
 }
