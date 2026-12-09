@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Helm: the chart-issued API certificate names each server pod's bare hostname
+  (`<release>-server-<i>`) again, as rc.1's self-signed certificate did, so clients that reach a
+  pod by its short name (for example through `hostAliases`) verify it.
+
 ## 1.0.0-rc.2 (release candidate, pre-release)
 
 Second 1.0 release candidate: fixes and new defaults from benchmarking agent workloads against

@@ -128,7 +128,7 @@ and server.apiTls.extraSans.
 {{- $out = append $out (printf "*.%s.%s.svc.%s" $hl $ns $d) }}
 {{- range $i := until (int .Values.server.replicas) }}
 {{- $pod := printf "%s-%d" $svc $i }}
-{{- $out = concat $out (list (printf "%s.%s" $pod $hl) (printf "%s.%s.%s" $pod $hl $ns) (printf "%s.%s.%s.svc" $pod $hl $ns) (printf "%s.%s.%s.svc.%s" $pod $hl $ns $d)) }}
+{{- $out = concat $out (list $pod (printf "%s.%s" $pod $hl) (printf "%s.%s.%s" $pod $hl $ns) (printf "%s.%s.%s.svc" $pod $hl $ns) (printf "%s.%s.%s.svc.%s" $pod $hl $ns $d)) }}
 {{- end }}
 {{- $out = concat $out .Values.server.apiTls.extraSans }}
 {{- $out | uniq | toJson }}

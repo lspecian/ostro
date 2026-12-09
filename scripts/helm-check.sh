@@ -184,7 +184,7 @@ if command -v openssl >/dev/null 2>&1; then
   san_of() { sed -n 's/^  tls.crt: "\(.*\)"$/\1/p' <<<"$1" | base64 -d | openssl x509 -noout -ext subjectAltName; }
   leaf=$(san_of "$apitls")
   for n in t-ostro-server t-ostro-server.ostro.svc t-ostro-server.ostro.svc.cluster.local \
-           t-ostro-server-2.t-ostro-server-headless.ostro.svc.cluster.local localhost; do
+           t-ostro-server-2.t-ostro-server-headless.ostro.svc.cluster.local t-ostro-server-0 localhost; do
     assert "default: API cert SAN $n" grep -Eq "DNS:$n(,|$)" <<<"$leaf"
   done
   dom=$("$HELM" template t "$CHART" --namespace ostro --set clusterDomain=k8s.example)
