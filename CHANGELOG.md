@@ -23,6 +23,12 @@
   loopback (release build, busy machine): the 1 → 3 formation reached RF 3 after 7.5–10 s
   instead of 42–45 s, about 1–2 s of it after the joiners had opened their partitions. The ISR
   and reassignment rules are unchanged.
+- Executor: the server defaults `[engine] pool_total_instances` 6144 (was 2048; 2,048 live
+  QuickJS, was 682) and `[executor] max_parked` 2048 (was 1024). At 2048 the pool capped a
+  TypeScript agent node at about 620 parked agents, so releasing 10,000 agents that wait on 4 s
+  LLM calls ran with about 560 effects in flight and drained in 87 s (durable-bench, single
+  node, 7.8 vCPU). The extra pool slots reserve address space only (about 24 TiB, not RAM);
+  `[engine] node_memory_budget` still bounds memory. Set the old values to keep rc.2 sizing.
 - Helm: the chart-issued API certificate names each server pod's bare hostname
   (`<release>-server-<i>`) again, as rc.1's self-signed certificate did, so clients that reach a
   pod by its short name (for example through `hostAliases`) verify it.

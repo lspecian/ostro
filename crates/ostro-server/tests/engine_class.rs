@@ -39,16 +39,16 @@ fn defaults_unchanged() {
     assert_eq!(c.engine.pool_total_core_instances, None);
     let e = c.engine.to_engine_config();
     assert_eq!(e.class, LanguageClass::Rust);
-    // Server defaults (1.0 slot fix): 2048 instances and a core budget that lets QuickJS
-    // (13 core instances, 3 memories) reach its memories limit of 2048 / 3.
-    assert_eq!(e.pool.total_instances, 2048);
-    assert_eq!(e.pool.total_core_instances, Some(683 * 13));
-    assert_eq!(e.effective_total_core_instances(), 8_879);
+    // Server defaults (1.0 rc.3): 6144 instances and a core budget that lets QuickJS
+    // (13 core instances, 3 memories) reach its memories limit of 6144 / 3.
+    assert_eq!(e.pool.total_instances, 6144);
+    assert_eq!(e.pool.total_core_instances, Some(2048 * 13));
+    assert_eq!(e.effective_total_core_instances(), 26_624);
     // Apart from the pool totals, the same Wasmtime configuration as the engine default
     // (snapshot-pinned there).
     let mut d = EngineConfig::default();
-    d.pool.total_instances = 2048;
-    d.pool.total_core_instances = Some(8_879);
+    d.pool.total_instances = 6144;
+    d.pool.total_core_instances = Some(26_624);
     assert_eq!(describe_wasmtime_config(&e), describe_wasmtime_config(&d));
     // node_memory_budget = 0: auto, half the available memory, at least 1 GiB.
     assert_eq!(c.engine.node_memory_budget, 0);

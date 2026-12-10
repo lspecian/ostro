@@ -47,7 +47,7 @@ The embedded executor runs activations under two node-wide limits:
 | Key | Default | What it bounds |
 |---|---|---|
 | `slots` | 64 | Activations doing CPU-side work at once: replaying, running guest code, appending to the journal, preparing a module. |
-| `max_parked` | 1024 | Activations parked hot **without** a slot: waiting on an in-flight effect (HTTP, SQL, object store) or a timer due within `[engine] hot_wait`. `0` = a parked activation keeps its slot (the behaviour before 1.0). |
+| `max_parked` | 2048 | Activations parked hot **without** a slot: waiting on an in-flight effect (HTTP, SQL, object store) or a timer due within `[engine] hot_wait`. `0` = a parked activation keeps its slot (the behaviour before 1.0). |
 | `lease_ttl` | `30s` | How long a silent executor keeps its lease before the run is re-granted. |
 | `heartbeat` | `lease_ttl / 3` | Lease renewal period while an activation is alive (also while it is parked). |
 | `max_attempt_failures` | 3 | Failed attempts (including the last) before the run fails. |
@@ -78,7 +78,7 @@ the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high whil
 and `ostro_executor_slots_yielded` is not near `max_parked`.
 
 **What bounds memory.** A parked activation keeps its Wasm instance. A node therefore has at
-most `slots + max_parked` leased embedded activations (1,088 by default), and an activation
+most `slots + max_parked` leased embedded activations (2,112 by default), and an activation
 parks without its slot only when:
 
 - the engine pool can still admit `slots` more instances of its size after the park (so a
@@ -87,9 +87,9 @@ parks without its slot only when:
   least recently parked first, as before).
 
 Otherwise it parks holding its slot. With the server defaults
-([below](#the-instance-budget-especially-for-python)) a node keeps about 1,000 Rust or about
-620 QuickJS activations parked without a slot (the pool keeps room for `slots` more), limited
-further by the memory budget on small nodes. Python is limited to 233 live instances by
+([below](#the-instance-budget-especially-for-python)) a node keeps about 2,000 Rust or about
+2,000 QuickJS activations parked without a slot (the pool keeps room for `slots` more), limited
+further by the memory budget on small nodes. Python is limited to 700 live instances by
 `class = "rust"`: set `class = "python"` for Python agents.
 
 **Caps and fairness.** A parked activation still holds its lease, so it counts toward its
@@ -143,14 +143,14 @@ Only activations that are running or parked hot count.
 
 Two limits decide how many instances are live at once:
 
-- **The pool** (`[engine] pool_total_instances`, server default **2048**, and the
+- **The pool** (`[engine] pool_total_instances`, server default **6144**, and the
   core-instance budget set by `[engine] class`). A pool slot reserves about 4 GiB of address
-  space (2048 slots: about 8 TiB, reserved, not committed, not RAM). With
+  space (6144 slots: about 24 TiB, reserved, not committed, not RAM). With
   `class = "rust"` and no `pool_total_core_instances`, a server sizes the core-instance budget
   so QuickJS (13 core instances and 3 memories per instance) reaches its memories limit:
-  `ceil(2048 / 3) × 13` = 8,879 core instances. A node then holds **2,048 Rust, 682 QuickJS or
-  233 Python** live instances; the rest wait (they do not fail). Set `class = "python"` or
-  `"mixed"` on nodes that run Python: up to 2,048 live Python instances. (The engine library
+  `ceil(6144 / 3) × 13` = 26,624 core instances. A node then holds **6,144 Rust, 2,048 QuickJS or
+  700 Python** live instances; the rest wait (they do not fail). Set `class = "python"` or
+  `"mixed"` on nodes that run Python: up to 6,144 live Python instances. (The engine library
   default used by embedded mode and workers stays 1,000 instances.)
 - **The memory budget** (`[engine] node_memory_budget`, default **auto**: half of the memory
   available to the process, the cgroup limit when one is set, else physical memory, at least
@@ -162,19 +162,21 @@ Two limits decide how many instances are live at once:
 2.13 MiB against the budget but costs about 0.43 MiB of private memory (1.1 MiB RSS), so the
 charge is a safe upper bound (re-measured 2026-12-06 with `resources.rs idle_rss`, 50 parked
 `ts_conf_timer` instances: 436 KB private, 450 KB PSS, 1,136 KB RSS, 2,228,224 B charged). On a node with 8 GiB the auto budget is 4 GiB, about 1,900
-QuickJS instances by charge, so the pool binds first at 682 live instances. That is about 620
-agents parked on LLM calls without a slot, about 150 calls per second per node with 4 s calls,
-for about 0.3 GiB (PSS) to 0.75 GiB (RSS) of physical memory. For more, raise
-`pool_total_instances` (3 per QuickJS instance), `max_parked` and, on nodes under 3 GiB,
-`node_memory_budget` together: `pool_total_instances = 6144` and `max_parked = 2048` keep about
-2,000 agents parked (24 TiB of reserved address space, about 1 to 2.3 GiB of physical memory).
+QuickJS instances by charge, the pool (6144, three memories per QuickJS instance) allows 2,048 live instances. That is about
+2,000 agents parked on LLM calls without a slot (`max_parked` 2048), about 500 calls per second
+per node with 4 s calls, for about 0.9 GiB (PSS) to 2.3 GiB (RSS) of physical memory. Before rc.3
+the pool was 2048 (682 QuickJS, about 620 agents parked, about 150 calls per second), which held a
+10,000-agent release to about 560 effects in flight. For more, raise `pool_total_instances` (3 per
+QuickJS instance), `max_parked` and, on nodes under 4 GiB, `node_memory_budget` together; on a host
+that cannot reserve 24 TiB of address space the pool falls back to the on-demand allocator
+(warning at start) and `pool_total_instances` can be lowered.
 
 | `[engine] class` | Rust | Python | QuickJS | StarlingMonkey |
 |---|---|---|---|---|
-| `rust` (default), `typescript` | 2,048 | 233 | 682 | 2,048 |
-| `python`, `mixed` | 2,048 | 2,048 | 682 | 2,048 |
+| `rust` (default), `typescript` | 6,144 | 700 | 2,048 | 6,144 |
+| `python`, `mixed` | 6,144 | 6,144 | 2,048 | 6,144 |
 
-(live instances per node at the server default `pool_total_instances = 2048`; details in
+(live instances per node at the server default `pool_total_instances = 6144`; details in
 [sdk-resources.md](sdk-resources.md#pool-sizing-eng-2)). Fuel also differs by language: a
 Python step burns far more fuel than the same Rust step
 ([sdk-resources.md](sdk-resources.md#fuel-per-language-pf-w6-from-09-07--s9)).

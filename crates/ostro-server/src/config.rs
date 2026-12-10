@@ -287,7 +287,7 @@ pub struct EngineSection {
     pub node_memory_budget: u64,
     /// `engine.continue_as_new_events` (default 10,000).
     pub continue_as_new_events: u64,
-    /// `engine.pool.total_instances` (default 2048 on a server; the engine library default
+    /// `engine.pool.total_instances` (default 6144 on a server; the engine library default
     /// is 1000).
     pub pool_total_instances: u32,
     /// `engine.class` (plan 09-07): guest language class sizing the pool, `rust` (default),
@@ -353,11 +353,14 @@ impl EngineSection {
     }
 }
 
-/// Server default of `[engine] pool_total_instances`: 2048 live instances (about 8 TiB of
-/// reserved, uncommitted address space). With the QuickJS core-instance floor of
-/// [`EngineSection::to_engine_config`] that is 682 live QuickJS, 2048 Rust or 233 Python
-/// instances under `class = "rust"`.
-pub const SERVER_POOL_TOTAL_INSTANCES: u32 = 2048;
+/// Server default of `[engine] pool_total_instances`: 6144 live instances (about 24 TiB of
+/// reserved, uncommitted address space; the pool falls back to the on-demand allocator when
+/// the host cannot reserve it). With the QuickJS core-instance floor of
+/// [`EngineSection::to_engine_config`] that is 2048 live QuickJS, 6144 Rust or 700 Python
+/// instances under `class = "rust"`. At 2048 the pool capped an I/O-bound TypeScript node at
+/// about 620 parked agents (about 150 LLM calls/s with 4 s calls), which lengthened a
+/// 10,000-agent drain (durable-bench agent workload).
+pub const SERVER_POOL_TOTAL_INSTANCES: u32 = 6144;
 
 /// Floor of the auto `[engine] node_memory_budget`.
 pub const MIN_NODE_MEMORY_BUDGET: u64 = 1 << 30;
@@ -449,7 +452,7 @@ pub struct ExecutorSection {
     /// a short timer gives its slot back (up to `max_parked` of them; see
     /// `ostro_engine::exec_slot`), so slots bound CPU work, not in-flight I/O.
     pub slots: u32,
-    /// Activations that may be parked hot **without** a slot at once (default 1024; 0 = a
+    /// Activations that may be parked hot **without** a slot at once (default 2048; 0 = a
     /// parked activation keeps its slot, the pre-1.0 behaviour). Leased embedded
     /// activations per node are at most `slots + max_parked`; each keeps its Wasm instance
     /// while parked, within the engine pool and `[engine] node_memory_budget` (a park
@@ -470,7 +473,7 @@ impl Default for ExecutorSection {
     fn default() -> Self {
         Self {
             slots: 64,
-            max_parked: 1024,
+            max_parked: 2048,
             lease_ttl: FriendlyDuration::from_secs(30),
             heartbeat: None,
             max_attempt_failures: 3,

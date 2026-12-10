@@ -55,7 +55,7 @@ fn section_defaults() {
     assert_eq!(c.executor.heartbeat, None);
     assert_eq!(c.executor.effective_heartbeat(), Duration::from_secs(10));
     assert_eq!(c.executor.max_attempt_failures, 3);
-    assert_eq!((c.executor.slots, c.executor.max_parked), (64, 1024));
+    assert_eq!((c.executor.slots, c.executor.max_parked), (64, 2048));
     assert_eq!(c.api.max_module_bytes, 64 * 1024 * 1024);
     assert_eq!(c.engine.hot_wait.get(), Duration::from_secs(2));
 }
