@@ -313,6 +313,36 @@ async fn a_follower_refuses_leader_operations() {
     node.shutdown().await;
 }
 
+/// rc.3: a tiny log that references a large blob is not cheap to copy: the blob bytes the
+/// writer notes count in the copy cost, and a log recovered with records is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn copy_cost_counts_referenced_blob_bytes() {
+    const LIGHT: u64 = 4 << 20;
+    let tmp = ostro_testkit::fs::tempdir();
+    let (node, log) = open(tmp.path(), Offset::ZERO).await;
+    log.become_leader(Epoch(1), ReplicaSet::solo(ME)).unwrap();
+    let r = log.append(Epoch(1), cmds("a", 2)).await.unwrap();
+    log.wait_committed(r.last).await.unwrap();
+    assert!(
+        log.copy_cost_bytes(1024).unwrap() <= LIGHT,
+        "tiny log is light"
+    );
+    log.note_blob_bytes(16 << 20);
+    assert!(
+        log.copy_cost_bytes(1024).unwrap() > LIGHT,
+        "a 16 MiB blob makes the partition heavy"
+    );
+    node.shutdown().await;
+
+    let (node, log) = open(tmp.path(), Offset::ZERO).await;
+    assert_eq!(
+        log.copy_cost_bytes(1024),
+        None,
+        "recovered records: blob size unknown"
+    );
+    node.shutdown().await;
+}
+
 /// rc.3: the ISR hint fires when a follower outside the published ISR fetches caught up
 /// (and holds the HW durably), never for a lagging one or an ISR member; the copy cost
 /// counts the record bytes of a never-trimmed log.

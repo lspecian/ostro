@@ -220,6 +220,7 @@ impl<L: ReplicatedLog> PartitionHandle<L> {
         let r = tokio::task::spawn_blocking(move || blobs.put(&bytes))
             .await
             .map_err(|e| PartitionError::Failed(format!("blob put task: {e}")))??;
+        self.inner.log.note_blob_bytes(r.len);
         Ok(PayloadRef::blob(r.sha256, r.len))
     }
 

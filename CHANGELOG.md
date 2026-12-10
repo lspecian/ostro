@@ -12,6 +12,9 @@
   1.6 GB resident on one node (30 MB: 2.9 GB, hence not the default; see docs/limits.md).
 
 ### Fixes
+- Placement light moves count the payload blob bytes a partition's records reference (payloads over
+  256 KiB), so a small log pointing at large blobs no longer bypasses `max_concurrent_moves`. A
+  partition recovered from disk with records has unmeasured blobs and keeps the budget.
 - Idle CPU: an idle single node used about 70 millicores (24 partitions), because every
   partition's WAL group-commit worker woke every 2 ms (`max_wait_time_ms`) even with nothing
   queued, and every partition's outbox shuffler read one outbox prefix per partition every

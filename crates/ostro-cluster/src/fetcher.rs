@@ -483,8 +483,10 @@ impl Fetcher {
                     h.epoch.0, min_epoch.0, self.epoch.0
                 )));
             }
-            for sha in blob::blob_refs_of(view.commands.iter().map(|c| c.as_ref())) {
+            for (sha, len) in blob::blobs_of(view.commands.iter().map(|c| c.as_ref())) {
                 if !shas.contains(&sha) {
+                    // Upper bound of the blob bytes this log references (move budget).
+                    self.log.note_blob_bytes(len);
                     shas.push(sha);
                 }
             }

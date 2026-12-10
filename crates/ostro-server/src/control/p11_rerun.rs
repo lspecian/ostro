@@ -383,6 +383,7 @@ pub(crate) async fn fit_envelope(
             .await
             .map_err(task_error)?
             .map_err(|e| ApiError::internal(format!("rerun prefix blob: {e}")))?;
+        ostro_log::ReplicatedLog::note_blob_bytes(handle.log().as_ref(), r.len);
         start.rerun_prefix[i].payload = Some(PayloadRef::blob(r.sha256, r.len));
         offloaded += 1;
         estimate = estimate.saturating_sub(n.saturating_sub(OFFLOAD_OVERHEAD));

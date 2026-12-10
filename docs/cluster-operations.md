@@ -140,7 +140,9 @@ command (MetaCommand 8), CAS'd on the partition's `isr_version`. The in-flight s
   32 light moves at once). A partition the meta leader does not hold in its ISR counts as heavy. So a new
   cluster's empty partitions all move together (1 → 3 nodes, 24 partitions: RF 3 in a few
   seconds instead of about 45 s), while a rebalance of large partitions keeps the budget.
-  Payload blobs the records reference are not counted. Set `light_move_bytes = 0` to count
+  The bytes are the records plus the payload blobs they reference (a small log pointing at
+  large blobs is heavy); a log recovered from disk with records has unmeasured blobs and counts
+  as heavy until it is rebuilt. Set `light_move_bytes = 0` to count
   every move.
 - A follower that catches up during CatchUp joins the ISR at once: the leader's ISR publisher
   wakes when a follower outside the ISR fetches caught up, instead of on its next

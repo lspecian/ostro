@@ -194,6 +194,10 @@ pub(crate) struct ReplicaCore {
     /// recovery retained: an upper bound of the retained log bytes while nothing was
     /// trimmed (rc.3 move cost estimate).
     bytes_written: AtomicU64,
+    /// Payload blob bytes the records reference, noted by the writer / fetcher since open.
+    blob_bytes: AtomicU64,
+    /// Recovery retained records whose blob references were not measured.
+    blobs_unknown: std::sync::atomic::AtomicBool,
 }
 
 impl ReplicaCore {
@@ -391,6 +395,8 @@ impl PartitionLog {
             timer: CommitTimer::new(pid),
             isr_hint: watch::channel(0).0,
             bytes_written: AtomicU64::new(recovery.bytes),
+            blob_bytes: AtomicU64::new(0),
+            blobs_unknown: std::sync::atomic::AtomicBool::new(recovery.bytes > 0),
         });
         Self {
             pid,
@@ -464,12 +470,22 @@ impl PartitionLog {
     /// install) and holds at most `max_records` records; `None` otherwise (unknown cost).
     /// The bound counts every record byte appended since open plus what recovery retained
     /// (a suffix truncation only makes it larger than the truth). Payload blobs the records
-    /// reference are not counted (rc.3 placement move budget).
+    /// reference are added from [`note_blob_bytes`](ReplicatedLog::note_blob_bytes) (the bytes
+    /// a joiner would also copy); records recovered at open have unmeasured blob references,
+    /// so a log that recovered records is `None` (rc.3 placement move budget).
     pub fn copy_cost_bytes(&self, max_records: u64) -> Option<u64> {
         if self.log_start().0 != 0 || self.log_end().0 > max_records {
             return None;
         }
-        Some(self.core.bytes_written.load(Ordering::Relaxed))
+        if self.core.blobs_unknown.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(
+            self.core
+                .bytes_written
+                .load(Ordering::Relaxed)
+                .saturating_add(self.core.blob_bytes.load(Ordering::Relaxed)),
+        )
     }
 
     /// Seed the epoch history of a log with **no records** (Phase 12 F3, plan 05-21).
@@ -916,6 +932,10 @@ fn first_base(path: &Path) -> std::io::Result<Option<Offset>> {
 impl ReplicatedLog for PartitionLog {
     fn partition(&self) -> PartitionId {
         self.pid
+    }
+
+    fn note_blob_bytes(&self, bytes: u64) {
+        self.core.blob_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
     async fn append(&self, epoch: Epoch, cmds: Vec<Bytes>) -> Result<AppendReceipt, LogError> {

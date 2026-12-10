@@ -231,6 +231,11 @@ pub trait ReplicatedLog: Send + Sync + 'static {
     /// The partition.
     fn partition(&self) -> PartitionId;
 
+    /// Note payload blob bytes that records of this log reference (written by the submitter
+    /// or fetched by the follower), an upper bound for what a joining replica must copy
+    /// besides the records. Default: not tracked.
+    fn note_blob_bytes(&self, _bytes: u64) {}
+
     /// Leader append. Under the sequencer: reject `epoch < current` ([`LogError::StaleEpoch`]),
     /// assign `[base, last]`, build the envelope, enqueue to the WAL. Returns once the batch's
     /// position is fixed (enqueued), **not** once it is durable; see

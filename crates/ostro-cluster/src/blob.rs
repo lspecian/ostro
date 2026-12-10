@@ -323,24 +323,24 @@ pub async fn push_to(
 
 // ---- BlobRef walk over the prost Command tree (F11). ----
 
-fn push_ref(p: Option<&PayloadRef>, out: &mut Vec<[u8; 32]>) {
+fn push_ref(p: Option<&PayloadRef>, out: &mut Vec<([u8; 32], u64)>) {
     if let Some(PayloadRef {
         kind: Some(payload_ref::Kind::Blob(b)),
     }) = p
         && let Ok(sha) = <[u8; 32]>::try_from(b.sha256.as_slice())
-        && !out.contains(&sha)
+        && !out.iter().any(|(s, _)| *s == sha)
     {
-        out.push(sha);
+        out.push((sha, b.len));
     }
 }
 
-fn push_event(e: Option<&JournalEvent>, out: &mut Vec<[u8; 32]>) {
+fn push_event(e: Option<&JournalEvent>, out: &mut Vec<([u8; 32], u64)>) {
     if let Some(e) = e {
         push_ref(e.payload.as_ref(), out);
     }
 }
 
-fn push_start(s: Option<&StartRun>, out: &mut Vec<[u8; 32]>) {
+fn push_start(s: Option<&StartRun>, out: &mut Vec<([u8; 32], u64)>) {
     if let Some(s) = s {
         push_ref(s.input.as_ref(), out);
         push_event(s.run_started.as_ref(), out);
@@ -350,7 +350,7 @@ fn push_start(s: Option<&StartRun>, out: &mut Vec<[u8; 32]>) {
     }
 }
 
-fn push_outbox(m: Option<&OutboxMsg>, out: &mut Vec<[u8; 32]>) {
+fn push_outbox(m: Option<&OutboxMsg>, out: &mut Vec<([u8; 32], u64)>) {
     let Some(kind) = m.and_then(|m| m.kind.as_ref()) else {
         return;
     };
@@ -369,6 +369,11 @@ fn push_outbox(m: Option<&OutboxMsg>, out: &mut Vec<[u8; 32]>) {
 
 /// Every blob sha256 a command references (deduplicated, in tree order).
 pub fn command_blob_refs(cmd: &Command) -> Vec<[u8; 32]> {
+    command_blobs(cmd).into_iter().map(|(sha, _)| sha).collect()
+}
+
+/// Like [`command_blob_refs`], with each blob's declared length.
+pub fn command_blobs(cmd: &Command) -> Vec<([u8; 32], u64)> {
     let mut out = Vec::new();
     let Some(c) = cmd.cmd.as_ref() else {
         return out;
@@ -429,12 +434,17 @@ pub fn command_blob_refs(cmd: &Command) -> Vec<[u8; 32]> {
 /// Every blob sha256 the encoded commands reference. An undecodable command references
 /// nothing (apply rejects it as invalid, so it never needs a blob).
 pub fn blob_refs_of<'a>(cmds: impl IntoIterator<Item = &'a [u8]>) -> Vec<[u8; 32]> {
-    let mut out = Vec::new();
+    blobs_of(cmds).into_iter().map(|(sha, _)| sha).collect()
+}
+
+/// Like [`blob_refs_of`], with each blob's declared length.
+pub fn blobs_of<'a>(cmds: impl IntoIterator<Item = &'a [u8]>) -> Vec<([u8; 32], u64)> {
+    let mut out: Vec<([u8; 32], u64)> = Vec::new();
     for bytes in cmds {
         if let Ok(cmd) = Command::decode(bytes) {
-            for sha in command_blob_refs(&cmd) {
-                if !out.contains(&sha) {
-                    out.push(sha);
+            for (sha, len) in command_blobs(&cmd) {
+                if !out.iter().any(|(s, _)| *s == sha) {
+                    out.push((sha, len));
                 }
             }
         }

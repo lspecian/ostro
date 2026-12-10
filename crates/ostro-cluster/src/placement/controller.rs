@@ -46,7 +46,7 @@
 //! `max_concurrent_moves` bounds the moves whose copy cost is unknown or large. A **light**
 //! move (its partition's log, measured on this node's local in-ISR replica through the
 //! [`MoveCostSource`], was never trimmed, holds at most [`LIGHT_MOVE_MAX_RECORDS`] records
-//! and at most `light_move_bytes` bytes) does not count against it; at most
+//! and at most `light_move_bytes` bytes, referenced payload blobs included) does not count against it; at most
 //! [`MAX_LIGHT_MOVES`] light moves run at once. A partition this node does not hold in the
 //! published ISR, or one with no cost source (tests, `light_move_bytes = 0`), is never
 //! light; a light move whose partition grows past the limit counts as heavy from then on.
