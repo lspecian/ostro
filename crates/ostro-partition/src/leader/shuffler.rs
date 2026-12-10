@@ -16,7 +16,12 @@
 //!
 //! Wake-ups: [`Action::OutboxAppended`] from the apply machine, the completion of a round,
 //! a backoff deadline, or the `idle_poll` tick (fallback, also covers a lagged action
-//! stream). A restart or leadership change recreates the task, which starts from the table.
+//! stream). While the last scan found no outbox rows, nothing is in flight and no target is
+//! backing off, the fallback tick slows to `idle_poll * QUIET_POLL_FACTOR`: every scan reads
+//! one outbox prefix per target, so a 200 ms idle tick cost `partitions²` store reads every
+//! 200 ms on an idle node (rc.3). New rows still wake the task at once through
+//! `OutboxAppended`. A restart or leadership change recreates the task, which starts from
+//! the table.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -41,7 +46,8 @@ use crate::store::keys::{decode_outbox_key, outbox_prefix};
 pub struct ShufflerConfig {
     /// Most messages per `InboundBatch`. Default 256.
     pub max_batch_msgs: usize,
-    /// Poll interval when no outbox action arrived. Default 200 ms.
+    /// Poll interval when no outbox action arrived. Default 200 ms. When the outbox is
+    /// empty and nothing is in flight the fallback runs `QUIET_POLL_FACTOR` times slower.
     pub idle_poll: Duration,
 }
 
@@ -58,6 +64,10 @@ impl Default for ShufflerConfig {
 /// target's `InboundBatch` envelope well below the 4 MiB envelope limit even with 256 KiB
 /// inline payloads.
 const MAX_BATCH_BYTES: usize = 1 << 20;
+
+/// The fallback tick period while the outbox is empty, as a multiple of `idle_poll`
+/// (2 s at the default).
+const QUIET_POLL_FACTOR: u32 = 10;
 const BACKOFF_MIN: Duration = Duration::from_millis(50);
 const BACKOFF_MAX: Duration = Duration::from_secs(1);
 
@@ -120,8 +130,11 @@ impl Shuffler {
     async fn run(mut self) {
         let mut shutdown = self.ctx.shutdown.clone();
         let mut actions = self.ctx.handle.machine().subscribe_actions();
-        let mut tick = tokio::time::interval(self.cfg.idle_poll.max(Duration::from_millis(1)));
+        let busy_period = self.cfg.idle_poll.max(Duration::from_millis(1));
+        let mut tick = tokio::time::interval(busy_period);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut quiet_tick = tokio::time::interval(busy_period.saturating_mul(QUIET_POLL_FACTOR));
+        quiet_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut scan = true;
         loop {
             if *shutdown.borrow() {
@@ -134,6 +147,10 @@ impl Shuffler {
                 }
             }
             let next_backoff = self.backoff.iter().filter_map(|b| b.until).min();
+            let quiet = next_backoff.is_none()
+                && self.rounds.is_empty()
+                && self.in_flight.is_empty()
+                && self.rows.iter().all(|&n| n == 0);
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|v| *v) => break,
@@ -172,7 +189,8 @@ impl Shuffler {
                         None => std::future::pending().await,
                     }
                 } => scan = true,
-                _ = tick.tick() => scan = true,
+                _ = tick.tick(), if !quiet => scan = true,
+                _ = quiet_tick.tick(), if quiet => scan = true,
             }
         }
         // In-flight rounds are abandoned: a delivered-but-untruncated batch is resent by the

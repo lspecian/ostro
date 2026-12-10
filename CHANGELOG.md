@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Fixes
+- Idle CPU: an idle single node used about 70 millicores (24 partitions), because every
+  partition's WAL group-commit worker woke every 2 ms (`max_wait_time_ms`) even with nothing
+  queued, and every partition's outbox shuffler read one outbox prefix per partition every
+  200 ms. The WAL worker now runs its batching tick only while writes are queued (writes still
+  wake it at once; batching, fsync and acknowledgement order are unchanged), and the shuffler's
+  fallback poll slows to 10× `idle_poll` (2 s) while its outbox is empty and nothing is in
+  flight (new outbox rows still wake it at once). Measured on loopback (release build, busy
+  machine): idle single node 71 → 17 mc and about 2,200 → 470 thread wake-ups/s (1 partition:
+  24 → 8 mc); idle 3-node HA cluster about 80 → 26 mc per node; the single-node bench
+  (64 clients, 20 s) was unchanged within noise (about 62k steps/s, commit p99 15–18 ms, every
+  acknowledged run on disk).
 - HA formation: growing a new cluster from 1 to 3 nodes (24 partitions) reached RF 3 after
   about 45 s, because the placement controller moved two partitions at a time and each move
   waited up to 2.5 s for the leader's periodic ISR check. The ISR publisher now wakes as soon as

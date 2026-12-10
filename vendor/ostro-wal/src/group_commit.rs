@@ -1246,8 +1246,22 @@ impl GroupCommitWal {
                 //   - High-throughput topics: interval fires first, batches stay large
                 //   - Low-throughput topics (e.g. __chronik_metadata): notify ensures
                 //     writes complete promptly instead of waiting for delayed tick
+                //
+                // Ostro rc.3: the interval is armed only while the queue holds
+                // writes. An empty-queue tick did nothing (commit_batch returns
+                // at once on an empty queue) but woke every partition's worker
+                // every `max_wait_time_ms` — ~500 wakeups/s per partition on an
+                // idle node. Every enqueue path calls `write_notify.notify_one()`
+                // after pushing, and `Notify` keeps that permit if the worker is
+                // not waiting yet, so a write that lands after the emptiness
+                // check below still wakes the next select. Under load the queue
+                // is non-empty after a commit and the tick runs exactly as before
+                // (leftovers past `max_batch_size` are still picked up by it).
+                // Topic deletion and poisoning notify the worker too, so the
+                // exit checks at the top of the loop still run promptly.
+                let has_pending = !queue.pending.lock().await.is_empty();
                 tokio::select! {
-                    _ = interval.tick() => {
+                    _ = interval.tick(), if has_pending => {
                         trace!("⏰ WORKER_TICK: Interval tick fired");
                     }
                     _ = queue.write_notify.notified() => {
@@ -2359,7 +2373,10 @@ impl GroupCommitWal {
         // Remove partition queues (commit workers check for removal and exit)
         for partition in &partitions {
             let key = (topic.to_string(), *partition);
-            if self.partition_queues.remove(&key).is_some() {
+            if let Some((_, removed)) = self.partition_queues.remove(&key) {
+                // Wake the worker so it sees its queue gone and exits: an idle
+                // worker no longer ticks on its own (see the commit loop).
+                removed.write_notify.notify_one();
                 info!("Cleaned up partition queue for deleted topic: {}:{}", topic, partition);
             }
         }
@@ -2941,5 +2958,43 @@ mod queue_creation_tests {
             assert!(Instant::now() < deadline, "the deleted topic's commit worker is still running");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// Ostro rc.3: the interval tick runs only while writes are queued. A
+    /// queue holding more than `max_batch_size` writes after a single wake-up
+    /// must still drain completely: the leftovers have no notification of
+    /// their own and are picked up by the tick alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn leftovers_past_the_batch_limit_commit_without_another_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = GroupCommitConfig { max_batch_size: 2, ..GroupCommitConfig::default() };
+        let wal = GroupCommitWal::new(dir.path().to_path_buf(), config);
+        let queue = wal.get_or_create_queue("leftovers", 0).await.unwrap();
+
+        let mut receivers = Vec::new();
+        {
+            let mut pending = queue.pending.lock().await;
+            for offset in 0..7 {
+                let (tx, rx) = oneshot::channel();
+                pending.push_back(PendingWrite {
+                    data: Bytes::from(record("leftovers", 0, offset).to_bytes().unwrap()),
+                    response_tx: Some(tx),
+                    base_offset: offset,
+                    last_offset: offset,
+                });
+                receivers.push(rx);
+            }
+        }
+        // One notification for seven writes, as a burst of enqueues leaves behind.
+        queue.write_notify.notify_one();
+
+        for (i, rx) in receivers.into_iter().enumerate() {
+            tokio::time::timeout(Duration::from_secs(10), rx)
+                .await
+                .unwrap_or_else(|_| panic!("write {i} was never committed"))
+                .expect("the response channel must not be dropped")
+                .expect("the write must commit");
+        }
+        assert!(queue.pending.lock().await.is_empty());
     }
 }
