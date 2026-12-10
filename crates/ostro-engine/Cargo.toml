@@ -27,6 +27,8 @@ opentelemetry.workspace = true
 blake3.workspace = true
 # 09-02: component section inspection for deploy-time export-shape checks (09-07)
 wasmparser.workspace = true
+# rc.3: bounds the global rayon pool wasmtime's parallel compilation runs on (already in the lock)
+rayon-core.workspace = true
 
 [features]
 # Exposes the in-memory fake ActivationSink and test helpers (plan 03-08).

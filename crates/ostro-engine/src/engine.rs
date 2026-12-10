@@ -138,11 +138,29 @@ fn pool_reservation_message(total_instances: u32, err: &wasmtime::Error) -> Stri
     )
 }
 
+/// Wasmtime's parallel compilation runs on rayon's global pool, which defaults to one thread
+/// per CPU. Each compile thread keeps its own allocator arena, so the first module deploy
+/// left hundreds of MiB resident on a many-core host. Size the pool to `compile_permits`
+/// (at most that many compiles run at once anyway). Nothing else in the process uses rayon.
+/// An explicit `RAYON_NUM_THREADS` wins; an already-built global pool is left alone.
+fn bound_compile_threads(threads: usize) {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let _ = rayon_core::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .thread_name(|i| format!("ostro-compile-{i}"))
+        .build_global();
+}
+
 impl OstroEngine {
     /// Build the engine. With pooling enabled, a reservation failure is wrapped as
     /// [`EngineError::PoolReservation`]; with `engine.pool.fallback = on-demand` (the
     /// default) a warning is logged and the on-demand allocator is used instead.
     pub fn new(config: EngineConfig) -> Result<Self, EngineError> {
+        if config.parallel_compilation {
+            bound_compile_threads(config.compile_permits);
+        }
         let (engine, mode) = if config.pool.enabled {
             match wasmtime::Engine::new(&build_wasmtime_config(&config)) {
                 Ok(engine) => (engine, PoolMode::Pooling),

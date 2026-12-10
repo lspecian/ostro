@@ -38,6 +38,11 @@
   LLM calls ran with about 560 effects in flight and drained in 87 s (durable-bench, single
   node, 7.8 vCPU). The extra pool slots reserve address space only (about 24 TiB, not RAM);
   `[engine] node_memory_budget` still bounds memory. Set the old values to keep rc.2 sizing.
+- Memory: wasmtime's parallel compilation ran on a rayon pool with one thread per CPU, so the
+  first module deploy left about 420 MiB resident on a 12-core host (each compile thread keeps
+  an allocator arena). The pool now has `engine.compile_permits` threads (default 2): about
+  150 MiB after the first deploy of a TypeScript module, which compiles in 2.4 s instead of
+  1.4 s. An explicit `RAYON_NUM_THREADS` still wins.
 - Helm: the chart-issued API certificate names each server pod's bare hostname
   (`<release>-server-<i>`) again, as rc.1's self-signed certificate did, so clients that reach a
   pod by its short name (for example through `hostAliases`) verify it.

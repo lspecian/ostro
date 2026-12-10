@@ -166,7 +166,7 @@ pub struct EngineConfig {
     /// of 200 billion (about 20 s of guest CPU, still inside the 60 s `activation_timeout`).
     /// A runaway loop is still stopped.
     pub activation_fuel: u64,
-    /// `engine.parallel_compilation`: compile functions in parallel (default true).
+    /// `engine.parallel_compilation`: compile functions in parallel (default true), on a pool of `compile_permits` threads rather than one per CPU.
     pub parallel_compilation: bool,
     /// `engine.compile_permits`: concurrent component compiles (default 2).
     pub compile_permits: usize,
