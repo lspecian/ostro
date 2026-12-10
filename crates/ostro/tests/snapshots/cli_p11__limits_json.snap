@@ -26,7 +26,7 @@ expression: "serde_json::to_string_pretty(&lim).unwrap()"
       "error": "engine: run failed (resumable), reason limit_exceeded; API: 413 payload_too_large / gRPC RESOURCE_EXHAUSTED",
       "name": "max_payload_bytes",
       "unit": "bytes",
-      "value": 4194304
+      "value": 16777216
     },
     {
       "configurable": true,
@@ -34,7 +34,7 @@ expression: "serde_json::to_string_pretty(&lim).unwrap()"
       "error": "413 payload_too_large / gRPC RESOURCE_EXHAUSTED",
       "name": "max_request_bytes",
       "unit": "bytes",
-      "value": 4194304
+      "value": 16777216
     },
     {
       "configurable": true,
