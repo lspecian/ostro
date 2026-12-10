@@ -19,7 +19,8 @@
 //!    `ReassignmentExt` when it writes ext 100); `CatchUp` → wait for the Phase 12 ISR expand;
 //!    `LeaderMove{to}` → [`HandoffClient::hand_off`] (13-11 NodeOps, retried every 2 s).
 //!    A target that names a member which is no longer Active is re-planned.
-//! 3. **start** new reassignments, at most `max_concurrent_moves` in flight in total:
+//! 3. **start** new reassignments, at most `max_concurrent_moves` in flight in total
+//!    (light moves aside, see *Move budget* below):
 //!    [`plan::target_replicas`] over the Active members at the effective RF. With a
 //!    `ReplicationPolicy` (or on an explicit rebalance) every planned move may start (RF
 //!    raise on growth, balance); without one (a Phase 12 static cluster) only partitions with
@@ -39,6 +40,19 @@
 //!    with a policy and moved one partition per 5 min, so failover leaders piled up on the
 //!    survivors (durable-bench: a later kill of the overloaded node re-sent every in-flight
 //!    effect it led).
+//!
+//! # Move budget (rc.3)
+//!
+//! `max_concurrent_moves` bounds the moves whose copy cost is unknown or large. A **light**
+//! move (its partition's log, measured on this node's local in-ISR replica through the
+//! [`MoveCostSource`], was never trimmed, holds at most [`LIGHT_MOVE_MAX_RECORDS`] records
+//! and at most `light_move_bytes` bytes) does not count against it; at most
+//! [`MAX_LIGHT_MOVES`] light moves run at once. A partition this node does not hold in the
+//! published ISR, or one with no cost source (tests, `light_move_bytes = 0`), is never
+//! light; a light move whose partition grows past the limit counts as heavy from then on.
+//! Before rc.3 a fresh 1 → 3 node cluster moved its 24 empty partitions two at a time
+//! (45–68 s to RF 3). Only the number of moves started changes: each move still goes
+//! Expand → CatchUp (the Phase 12 ISR rules) → LeaderMove → Shrink.
 //!
 //! # Effective policy ([`effective_policy`])
 //!
@@ -117,6 +131,19 @@ pub const BALANCE_SETTLE_MS: u64 = 3_000;
 /// (a failed handoff quiesces the partition for `handoff_grace` each time).
 pub const BALANCE_RETRY_MS: u64 = 10_000;
 
+/// A light move's partition holds at most this many records (module docs, *Move budget*).
+pub const LIGHT_MOVE_MAX_RECORDS: u64 = 1024;
+/// At most this many light moves are in flight at once (module docs, *Move budget*).
+pub const MAX_LIGHT_MOVES: usize = 32;
+/// Default `light_move_bytes` (4 MiB).
+pub const DEFAULT_LIGHT_MOVE_BYTES: u64 = 4 << 20;
+
+/// What moving a partition costs, measured on this node: `Some(bytes)` when the local
+/// replica is in the published ISR and its log is small and was never trimmed (see
+/// `PartitionLog::copy_cost_bytes(LIGHT_MOVE_MAX_RECORDS)`), `None` when unknown (not held
+/// here or not in the ISR, trimmed, or large).
+pub type MoveCostSource = Arc<dyn Fn(u16) -> Option<u64> + Send + Sync>;
+
 /// A LeaderMove handoff is retried this long after the previous attempt.
 const HANDOFF_RETRY_MS: u64 = 2_000;
 /// `StaleVersion` retries of one explicit request.
@@ -138,6 +165,9 @@ fn mutant(_name: &str) -> bool {
 pub struct PlacementConfig {
     /// `max_concurrent_moves`.
     pub max_concurrent_moves: usize,
+    /// `light_move_bytes`: a move whose partition holds at most this many bytes (and is
+    /// otherwise light, module docs) does not count against `max_concurrent_moves`. 0 = off.
+    pub light_move_bytes: u64,
     /// `leader_rebalance_interval`.
     pub leader_rebalance_interval: Duration,
     /// Controller period.
@@ -150,6 +180,7 @@ impl Default for PlacementConfig {
     fn default() -> Self {
         Self {
             max_concurrent_moves: 2,
+            light_move_bytes: DEFAULT_LIGHT_MOVE_BYTES,
             leader_rebalance_interval: Duration::from_secs(300),
             interval: Duration::from_millis(500),
             level_max: ostro_types::compat::level_max(),
@@ -484,6 +515,7 @@ struct Inner {
     cfg: PlacementConfig,
     clock: Arc<dyn Clock>,
     live: Option<LiveSource>,
+    move_cost: Option<MoveCostSource>,
     memory: Mutex<Memory>,
 }
 
@@ -517,6 +549,7 @@ impl PlacementController {
                 cfg,
                 clock,
                 live: None,
+                move_cost: None,
                 memory: Mutex::new(Memory::default()),
             }),
             trigger: None,
@@ -531,6 +564,13 @@ impl PlacementController {
     /// meta leader plus itself).
     pub fn with_live_source(mut self, live: LiveSource) -> Self {
         self.inner_mut().live = Some(live);
+        self
+    }
+
+    /// The move cost source (module docs, *Move budget*). Without one every move counts
+    /// against `max_concurrent_moves`.
+    pub fn with_move_cost(mut self, cost: MoveCostSource) -> Self {
+        self.inner_mut().move_cost = Some(cost);
         self
     }
 
@@ -793,6 +833,16 @@ impl Inner {
         }
     }
 
+    /// Whether moving `partition` is light (module docs, *Move budget*).
+    fn is_light(&self, partition: u16) -> bool {
+        let max = self.cfg.light_move_bytes;
+        max > 0
+            && self
+                .move_cost
+                .as_ref()
+                .is_some_and(|cost| cost(partition).is_some_and(|b| b <= max))
+    }
+
     async fn tick(self: &Arc<Self>, force: bool) -> TickReport {
         let mut report = TickReport::default();
         if !self.meta.is_leader() {
@@ -806,7 +856,10 @@ impl Inner {
         let auto = force || obs.policy.is_some();
         let active = obs.active();
         let mut actions = Vec::new();
+        // Moves in flight: `in_flight` counts against `max_concurrent_moves`, `light` against
+        // `MAX_LIGHT_MOVES` (module docs, *Move budget*).
         let mut in_flight = 0usize;
+        let mut light = 0usize;
 
         // 2. drive the in-flight reassignments.
         let replanned = planned_moves_for_retarget(&obs);
@@ -822,13 +875,18 @@ impl Inner {
                 replanned.get(&p.partition).cloned().unwrap_or(ext_target)
             };
             let step = reassign::next_step_at(p, &target, policy_min, now);
+            let slot = if self.is_light(p.partition) {
+                &mut light
+            } else {
+                &mut in_flight
+            };
             match &step {
                 ReassignStep::CatchUp => {
-                    in_flight += 1;
+                    *slot += 1;
                     report.catching_up.push(p.partition);
                 }
                 ReassignStep::LeaderMove { to } => {
-                    in_flight += 1;
+                    *slot += 1;
                     if self.hand_off(p, *to, false, now) {
                         actions.push(Action::HandOff {
                             partition: p.partition,
@@ -842,10 +900,10 @@ impl Inner {
                     let cmd = alter_command(p, &step, policy_min).expect("proposing step");
                     let ok = self.propose(p, &step, cmd, &mut actions).await;
                     if !(shrink && ok) {
-                        in_flight += 1;
+                        *slot += 1;
                     }
                 }
-                ReassignStep::None => in_flight += 1,
+                ReassignStep::None => *slot += 1,
             }
         }
 
@@ -856,10 +914,15 @@ impl Inner {
             tracing::debug!(partition = p, reason = %why, "reassignment blocked");
         }
         metrics::gauge!(BLOCKED_GAUGE).set(blocked.len() as f64);
-        if in_flight < self.cfg.max_concurrent_moves {
+        let max = self.cfg.max_concurrent_moves;
+        if in_flight < max || light < MAX_LIGHT_MOVES {
             for (part, target) in planned_moves(&obs, auto) {
-                if in_flight >= self.cfg.max_concurrent_moves {
+                if in_flight >= max && light >= MAX_LIGHT_MOVES {
                     break;
+                }
+                let is_light = self.is_light(part);
+                if (is_light && light >= MAX_LIGHT_MOVES) || (!is_light && in_flight >= max) {
+                    continue;
                 }
                 let Some(p) = obs.partition(part) else {
                     continue;
@@ -867,7 +930,11 @@ impl Inner {
                 let step = reassign::next_step_at(p, &target, policy_min, now);
                 if let Some(cmd) = alter_command(p, &step, policy_min) {
                     if self.propose(p, &step, cmd, &mut actions).await {
-                        in_flight += 1;
+                        if is_light {
+                            light += 1;
+                        } else {
+                            in_flight += 1;
+                        }
                     } else if actions
                         .last()
                         .is_some_and(|a| matches!(a, Action::Refused { .. }))
@@ -878,6 +945,7 @@ impl Inner {
                 }
             }
         }
+        let in_flight = in_flight + light;
         report.in_flight = in_flight;
         metrics::gauge!(IN_FLIGHT_GAUGE).set(in_flight as f64);
 

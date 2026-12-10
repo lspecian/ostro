@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use ostro_cluster::contracts::{HandoffClient, HandoffError, HandoffOutcome};
 use ostro_cluster::placement::controller::{
-    PlacementConfig, PlacementController, TickReport, observe,
+    MoveCostSource, PlacementConfig, PlacementController, TickReport, observe,
 };
 use ostro_meta::ext::{
     ClusterVersion, ELECTION_REASON_RESIGN, ElectionInfo, MEMBER_JOINING, ReplicationPolicy,
@@ -112,6 +112,8 @@ pub struct Bed {
     /// Partition nodes that are down (out of the ISR, not live).
     pub down: Arc<Mutex<BTreeSet<u64>>>,
     pub cfg: PlacementConfig,
+    /// The controllers' move cost source (rc.3 move budget); `None` = every move counts.
+    pub cost: Option<MoveCostSource>,
     /// Most partitions with ext 100 at once (observed after every round).
     pub max_in_flight: usize,
     /// Rounds in which some partition had |ISR| < min_insync (writes would stop).
@@ -178,7 +180,9 @@ impl Bed {
                 leader_rebalance_interval: Duration::from_secs(300),
                 interval: Duration::from_millis(20),
                 level_max: ostro_types::compat::LEVEL,
+                ..PlacementConfig::default()
             },
+            cost: None,
             max_in_flight: 0,
             stalled: Vec::new(),
         };
@@ -195,7 +199,7 @@ impl Bed {
 
     pub fn add_controller(&mut self, id: u64) {
         let down = Arc::clone(&self.down);
-        let c = PlacementController::new(
+        let mut c = PlacementController::new(
             Arc::clone(&self.g.nodes[&id]),
             self.handoff.clone(),
             self.cfg.clone(),
@@ -205,7 +209,19 @@ impl Bed {
             let down = down.lock().unwrap();
             u.iter().copied().filter(|id| !down.contains(id)).collect()
         }));
+        if let Some(cost) = &self.cost {
+            c = c.with_move_cost(Arc::clone(cost));
+        }
         self.ctl.insert(id, c);
+    }
+
+    /// Rebuild every live controller from the current `cfg` and `cost`.
+    pub fn rebuild_controllers(&mut self) {
+        let ids: Vec<u64> = self.ctl.keys().copied().collect();
+        self.ctl.clear();
+        for id in ids {
+            self.add_controller(id);
+        }
     }
 
     pub async fn set_cluster(&self, finalized: Option<u32>, policy: Option<ReplicationPolicy>) {

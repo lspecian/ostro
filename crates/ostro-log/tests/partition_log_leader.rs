@@ -312,3 +312,37 @@ async fn a_follower_refuses_leader_operations() {
     log.wait_committed(r.last).await.unwrap();
     node.shutdown().await;
 }
+
+/// rc.3: the ISR hint fires when a follower outside the published ISR fetches caught up
+/// (and holds the HW durably), never for a lagging one or an ISR member; the copy cost
+/// counts the record bytes of a never-trimmed log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn isr_hint_fires_for_a_caught_up_follower_outside_the_isr() {
+    let tmp = ostro_testkit::fs::tempdir();
+    let (node, log) = open(tmp.path(), Offset::ZERO).await;
+    assert_eq!(log.copy_cost_bytes(1024), Some(0));
+    log.become_leader(Epoch(1), rf3(&[ME], 1, 1)).unwrap();
+    let mut hint = log.isr_hint_watch();
+    log.append(Epoch(1), cmds("a", 10)).await.unwrap();
+    wait_durable(&log, Offset(10)).await;
+    assert_eq!(hw(&log), Offset(10));
+    let cost = log.copy_cost_bytes(1024).unwrap();
+    assert!(cost > 0, "appended bytes are counted");
+    assert_eq!(log.copy_cost_bytes(9), None, "more records than the cap");
+
+    // Lagging (fetch 4 < the leader's durable end 10): no hint.
+    log.record_progress(progress(2, 4, 4, 10)).unwrap();
+    assert!(!hint.has_changed().unwrap());
+    // Caught up and durable up to the HW: hint.
+    log.record_progress(progress(2, 10, 10, 10)).unwrap();
+    assert!(hint.has_changed().unwrap());
+    hint.borrow_and_update();
+    // Once 2 is published, its fetches no longer hint; 3 still does.
+    log.set_published_isr(Epoch(1), rf3(&[ME, 2], 2, 1))
+        .unwrap();
+    log.record_progress(progress(2, 10, 10, 10)).unwrap();
+    assert!(!hint.has_changed().unwrap());
+    log.record_progress(progress(3, 10, 10, 10)).unwrap();
+    assert!(hint.has_changed().unwrap());
+    node.shutdown().await;
+}

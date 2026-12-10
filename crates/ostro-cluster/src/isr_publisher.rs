@@ -2,8 +2,8 @@
 //! follower progress.
 //!
 //! [`IsrPublisher::run`] runs on the leader of one partition for one epoch. Every
-//! `replica_lag_max / 4` (and whenever the HW, the durable end or the assignment moves) it
-//! asks the 12-04 rules ([`isr::next_change`]) for the next change over the log's tracker. At
+//! `replica_lag_max / 4` (and whenever the HW, the durable end or the assignment moves, or
+//! the log hints that a follower outside the ISR fetched caught up, rc.3) it asks the 12-04 rules ([`isr::next_change`]) for the next change over the log's tracker. At
 //! most one change is in flight:
 //!
 //! 1. it is marked pending in the log ([`PartitionLog::propose_isr_change`]): the HW now
@@ -211,6 +211,9 @@ impl IsrPublisher {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut hw = self.log.high_watermark();
         let mut durable = self.log.durable_end_watch();
+        // rc.3: a follower outside the ISR caught up (an idle partition's HW never moves, so
+        // without this an expansion waited for the next period tick, up to 2.5 s).
+        let mut hint = self.log.isr_hint_watch();
         loop {
             if let Some(exit) = self.step().await {
                 return exit;
@@ -230,6 +233,7 @@ impl IsrPublisher {
                 }
                 _ = hw.changed() => {}
                 _ = durable.changed() => {}
+                _ = hint.changed() => {}
                 () = async {
                     match retry {
                         Some(d) => tokio::time::sleep(d).await,

@@ -218,6 +218,10 @@ impl Cluster {
     }
 
     fn start_publisher(&mut self) {
+        self.start_publisher_with(LAG_MAX);
+    }
+
+    fn start_publisher_with(&mut self, replica_lag_max: Duration) {
         let meta: Arc<dyn IsrMeta> = self.meta.clone();
         self.publisher = Some(tokio::spawn(IsrPublisher::run(
             P,
@@ -226,7 +230,7 @@ impl Cluster {
             self.rx.clone(),
             Arc::new(SystemClock),
             IsrPublisherConfig {
-                replica_lag_max: LAG_MAX,
+                replica_lag_max,
                 resolve_retry: Duration::from_millis(200),
                 propose_timeout: PROPOSE_TIMEOUT,
             },
@@ -416,6 +420,31 @@ async fn empty_follower_is_never_added_and_a_caught_up_one_is() {
     gate.notify_one();
     c.wait_isr(&[1, 2, 3], Duration::from_secs(10)).await;
     assert!(c.log(3).durable_end() >= *c.leader().high_watermark().borrow());
+    c.shutdown().await;
+}
+
+/// rc.3: on an idle partition (the HW and the durable end never move) a follower that
+/// catches up is added at once, not on the next `replica_lag_max / 4` tick (15 s here): the
+/// log's ISR hint wakes the publisher.
+#[tokio::test]
+async fn caught_up_follower_is_added_without_waiting_for_the_period_tick() {
+    let mut c = Cluster::start(Inject::None).await;
+    for i in 0..5u64 {
+        append(c.leader(), Epoch(1), vec![cmd(i)]).await;
+    }
+    c.start_publisher_with(Duration::from_secs(60));
+    // Let the publisher's first (immediate) tick pass with nobody fetching.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(c.meta_isr(), vec![1]);
+    let start = std::time::Instant::now(); // clock-exempt: measures the test's own wait
+    c.start_fetcher(2, FetcherHooks::default());
+    c.start_fetcher(3, FetcherHooks::default());
+    c.wait_isr(&[1, 2, 3], Duration::from_secs(10)).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "expansion waited {:?} (the period tick is 15 s)",
+        start.elapsed()
+    );
     c.shutdown().await;
 }
 

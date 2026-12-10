@@ -1408,6 +1408,7 @@ fn phase13_defaults_match_d_p13_26_in_both_profiles() {
         assert_eq!(k.shutdown_handoff_timeout.get(), Duration::from_secs(30));
         assert_eq!(k.leader_rebalance_interval.get(), Duration::from_secs(300));
         assert_eq!(k.max_concurrent_moves, 2);
+        assert_eq!(k.light_move_bytes, 4 * 1024 * 1024, "rc.3 move budget");
         assert_eq!(k.meta_max_message_bytes, 268_435_456);
         assert_eq!(c.api.unkeyed_start_placement, UnkeyedStartPlacement::Local);
         assert!(!c.api.strict_reads);
@@ -1433,6 +1434,7 @@ handoff_catchup_timeout = "5s"
 shutdown_handoff_timeout = "1m"
 leader_rebalance_interval = "10m"
 max_concurrent_moves = 4
+light_move_bytes = 0
 meta_max_message_bytes = 67108864
 
 [api]
@@ -1466,6 +1468,7 @@ fn phase13_keys_parse_and_round_trip_in_both_profiles() {
         assert_eq!(k.shutdown_handoff_timeout.get(), Duration::from_secs(60));
         assert_eq!(k.leader_rebalance_interval.get(), Duration::from_secs(600));
         assert_eq!(k.max_concurrent_moves, 4);
+        assert_eq!(k.light_move_bytes, 0);
         assert_eq!(k.meta_max_message_bytes, 64 * 1024 * 1024);
         assert_eq!(
             c.api.unkeyed_start_placement,

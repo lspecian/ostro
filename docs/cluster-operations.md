@@ -134,7 +134,17 @@ command (MetaCommand 8), CAS'd on the partition's `isr_version`. The in-flight s
    is never below the policy.
 
 - `--cancel` is allowed before LeaderMove.
-- At most `[cluster] max_concurrent_moves` (2) partitions move at once.
+- At most `[cluster] max_concurrent_moves` (2) partitions move at once, light ones aside: a
+  partition whose log the meta leader holds itself as an ISR member, was never trimmed, and has at most 1024
+  records and `[cluster] light_move_bytes` (4 MiB) moves without counting against it (at most
+  32 light moves at once). A partition the meta leader does not hold in its ISR counts as heavy. So a new
+  cluster's empty partitions all move together (1 → 3 nodes, 24 partitions: RF 3 in a few
+  seconds instead of about 45 s), while a rebalance of large partitions keeps the budget.
+  Payload blobs the records reference are not counted. Set `light_move_bytes = 0` to count
+  every move.
+- A follower that catches up during CatchUp joins the ISR at once: the leader's ISR publisher
+  wakes when a follower outside the ISR fetches caught up, instead of on its next
+  `replica_lag_max / 4` (2.5 s) tick. The expand rule itself is unchanged.
 - The preferred-leader balancer runs on the meta leader, with or without a replication
   policy, whenever no reassignment is in flight. It hands partitions back to their preferred
   replica (the first replica of the placement) once that replica is live and in the
@@ -394,7 +404,8 @@ state on the node asked.
 | `[cluster] shutdown_handoff_timeout` | `30s` | controlled shutdown bound (includes the effect drains) |
 | `[cluster] leader_rebalance_interval` | `5m` | preferred-leader balancing fallback period; the balancer also runs about 3 s after a rejoin (section 3) |
 | `[node] partitions` | `24` (server), `16` (dev) | partition count, fixed at the first boot ([operations-sizing.md](operations-sizing.md#partitions-p)) |
-| `[cluster] max_concurrent_moves` | `2` | concurrent reassignments (≥ 1) |
+| `[cluster] max_concurrent_moves` | `2` | concurrent reassignments (≥ 1); light moves do not count (section 3) |
+| `[cluster] light_move_bytes` | `4 MiB` | a never-trimmed partition with at most 1024 records and this many bytes, measured on the meta leader's own in-ISR replica, moves outside `max_concurrent_moves` (at most 32 at once); `0` = off |
 | `[cluster] meta_max_message_bytes` | `256 MiB` | MetaPeer gRPC message limit (≥ 4 MiB) |
 | `[api] unkeyed_start_placement` | `local` | `local` or `uniform` (section 5) |
 | `[api] strict_reads` | `false` | barrier + epoch check before every partition read |

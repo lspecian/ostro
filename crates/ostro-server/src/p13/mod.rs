@@ -592,6 +592,7 @@ pub async fn start(ctx: Arc<P13Ctx>) -> P13Services {
             Arc::clone(&ctx.handoff_client),
             PlacementConfig {
                 max_concurrent_moves: usize::try_from(c.max_concurrent_moves).unwrap_or(1),
+                light_move_bytes: c.light_move_bytes,
                 leader_rebalance_interval: c.leader_rebalance_interval.get(),
                 level_max: ctx.level_max,
                 ..PlacementConfig::default()
@@ -602,6 +603,25 @@ pub async fn start(ctx: Arc<P13Ctx>) -> P13Services {
         .with_live_source(Arc::new(move |u: &std::collections::BTreeSet<u64>| {
             live_cluster.liveness().lock().live_set(u)
         }))
+        .with_move_cost({
+            // rc.3: the move budget measures a partition on this node's own replica, and
+            // only while that replica is in the published ISR (a lagging or removed replica
+            // could hold far less than the leader).
+            let node = ctx.node.clone();
+            let meta = Arc::clone(&ctx.meta);
+            let me = ctx.node_id();
+            Arc::new(move |p: u16| {
+                let in_isr = meta
+                    .view()
+                    .read(|s| s.partition(p).is_some_and(|v| v.value.isr.contains(&me)));
+                if !in_isr {
+                    return None;
+                }
+                let h = node.upgrade()?.handle(PartitionId(p))?;
+                h.log()
+                    .copy_cost_bytes(ostro_cluster::placement::controller::LIGHT_MOVE_MAX_RECORDS)
+            })
+        })
         .start(stop.clone()),
     );
     // 13-15: module GC (meta leader).

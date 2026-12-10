@@ -186,6 +186,14 @@ pub(crate) struct ReplicaCore {
     state: std::sync::Mutex<ReplicaState>,
     /// Leader commit-path latency samples (metrics only, HA fix 2026-12).
     timer: CommitTimer,
+    /// Leader only: bumped when a follower outside the published ISR fetches caught up
+    /// (rc.3: wakes the ISR publisher at once instead of on its next period tick; a hint,
+    /// the publisher still decides with the full rules).
+    isr_hint: watch::Sender<u64>,
+    /// Bytes of log records written since open (appends and replica appends), plus what
+    /// recovery retained: an upper bound of the retained log bytes while nothing was
+    /// trimmed (rc.3 move cost estimate).
+    bytes_written: AtomicU64,
 }
 
 impl ReplicaCore {
@@ -381,6 +389,8 @@ impl PartitionLog {
                 leader_hw: Offset::ZERO,
             }),
             timer: CommitTimer::new(pid),
+            isr_hint: watch::channel(0).0,
+            bytes_written: AtomicU64::new(recovery.bytes),
         });
         Self {
             pid,
@@ -439,6 +449,27 @@ impl PartitionLog {
     /// The largest fetch response (in envelopes) this leader served since open.
     pub fn max_envelopes_per_fetch(&self) -> u32 {
         self.core.max_envelopes_per_fetch.load(Ordering::Relaxed)
+    }
+
+    /// Leader only: a watch bumped whenever a follower outside the published ISR fetches
+    /// caught up with no ISR change pending (rc.3). The ISR publisher wakes on it, so an
+    /// expansion is proposed as soon as the follower qualifies instead of on the next
+    /// `replica_lag_max / 4` tick. Only a hint: the publisher re-checks every rule.
+    pub fn isr_hint_watch(&self) -> watch::Receiver<u64> {
+        self.core.isr_hint.subscribe()
+    }
+
+    /// What a new replica would have to copy, in bytes, when that is known to be small:
+    /// `Some(upper bound)` while the log was never trimmed (`log_start` 0, so no snapshot
+    /// install) and holds at most `max_records` records; `None` otherwise (unknown cost).
+    /// The bound counts every record byte appended since open plus what recovery retained
+    /// (a suffix truncation only makes it larger than the truth). Payload blobs the records
+    /// reference are not counted (rc.3 placement move budget).
+    pub fn copy_cost_bytes(&self, max_records: u64) -> Option<u64> {
+        if self.log_start().0 != 0 || self.log_end().0 > max_records {
+            return None;
+        }
+        Some(self.core.bytes_written.load(Ordering::Relaxed))
     }
 
     /// Seed the epoch history of a log with **no records** (Phase 12 F3, plan 05-21).
@@ -916,6 +947,7 @@ impl ReplicatedLog for PartitionLog {
         let last = base + (cmds.len() as u64 - 1);
         let env = envelope::encode(self.pid, epoch, base, &cmds);
         debug_assert_eq!(env.len(), size);
+        let env_bytes = env.len() as u64;
         let rec = WalRecord::new_v2(
             TOPIC.to_string(),
             self.pid.as_i32(),
@@ -930,6 +962,9 @@ impl ReplicatedLog for PartitionLog {
             self.core.timer.cancel(last.next());
             return Err(e);
         }
+        self.core
+            .bytes_written
+            .fetch_add(env_bytes, Ordering::Relaxed);
         // Only now, with the record enqueued, does the sequencer advance.
         if epoch > seq.current_epoch {
             seq.current_epoch = epoch;
@@ -1199,6 +1234,9 @@ impl ReplicatedLog for PartitionLog {
                 let (base, last) = (verified.base, verified.last());
                 let permit = self.permit().await?;
                 self.enqueue(rec, permit, (base, last)).await?;
+                self.core
+                    .bytes_written
+                    .fetch_add(env.len() as u64, Ordering::Relaxed);
                 if verified.epoch > seq.current_epoch {
                     seq.current_epoch = verified.epoch;
                 }
@@ -1327,7 +1365,9 @@ impl ReplicatedLog for PartitionLog {
             }
             Mode::Unassigned => return Err(LogError::NotLeader { leader: None }),
         }
-        if let Some(t) = st.tracker.as_mut() {
+        let mut hint = false;
+        let ReplicaState { tracker, isr, .. } = &mut *st;
+        if let Some(t) = tracker.as_mut() {
             t.on_fetch(
                 p.replica,
                 p.fetch_offset,
@@ -1335,8 +1375,19 @@ impl ReplicatedLog for PartitionLog {
                 p.leader_durable_end,
                 p.now_ms,
             );
+            // rc.3: a follower outside the published ISR that now looks expandable wakes the
+            // ISR publisher (only a hint; `isr::next_change` decides).
+            hint = isr.pending.is_none()
+                && !isr.published.contains(&p.replica)
+                && t.lag_ms(p.replica, p.now_ms)
+                    .is_some_and(|lag| lag <= self.core.lag_max_ms)
+                && t.durable_leo(p.replica).is_some_and(|d| d >= self.hw_now());
         }
         self.core.republish(&mut st);
+        drop(st);
+        if hint {
+            self.core.isr_hint.send_modify(|n| *n = n.wrapping_add(1));
+        }
         Ok(())
     }
 

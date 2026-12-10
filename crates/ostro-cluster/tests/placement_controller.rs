@@ -484,3 +484,104 @@ async fn rebalance_moves_carry_the_injected_clock() {
     );
     bed.stop().await;
 }
+
+/// rc.3 move budget: moves of light partitions (the cost source reports a small, never
+/// trimmed log) do not wait for `max_concurrent_moves`; every step is still the same
+/// Expand → CatchUp → Shrink, so the W5 rule and |ISR| ≥ min_insync hold throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn light_moves_do_not_wait_for_the_move_budget() {
+    let mut bed = Bed::new(&[11], rf1_on(11), Some(2), policy(3, 2)).await;
+    bed.cfg.max_concurrent_moves = 1;
+    bed.cost = Some(std::sync::Arc::new(|_p: u16| Some(1024)));
+    bed.rebuild_controllers();
+    bed.g.put_member(12, None).await;
+    bed.g.put_member(13, None).await;
+    bed.drive_until("every partition at RF 3", |parts| {
+        parts.iter().all(|a| {
+            sorted(&a.replicas) == [11, 12, 13] && sorted(&a.isr) == [11, 12, 13] && no_ext(a)
+        })
+    })
+    .await;
+    assert_eq!(
+        bed.max_in_flight,
+        usize::from(P),
+        "every light move ran at once"
+    );
+    assert!(bed.stalled.is_empty(), "writes stalled: {:?}", bed.stalled);
+    bed.stop().await;
+}
+
+/// rc.3 move budget: a partition whose cost is unknown (not held by the meta leader,
+/// trimmed, too many records) or above `light_move_bytes` still counts against
+/// `max_concurrent_moves`; only the light ones run beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn heavy_and_unknown_moves_keep_the_move_budget() {
+    let mut bed = Bed::new(&[11], rf1_on(11), Some(2), policy(3, 2)).await;
+    bed.cfg.max_concurrent_moves = 1;
+    let limit = bed.cfg.light_move_bytes;
+    // p0: unknown, p1: just above the limit, p2: at the limit (light), p3: empty (light).
+    bed.cost = Some(std::sync::Arc::new(move |p: u16| match p {
+        0 => None,
+        1 => Some(limit + 1),
+        2 => Some(limit),
+        _ => Some(0),
+    }));
+    bed.rebuild_controllers();
+    bed.g.put_member(12, None).await;
+    bed.g.put_member(13, None).await;
+    let mut heavy_max = 0;
+    let mut light_max = 0;
+    for _ in 0..200 {
+        bed.round(false).await;
+        let parts = bed.partitions().await;
+        let moving = |set: &[u16]| {
+            parts
+                .iter()
+                .filter(|a| set.contains(&a.partition) && !no_ext(a))
+                .count()
+        };
+        heavy_max = heavy_max.max(moving(&[0, 1]));
+        light_max = light_max.max(moving(&[2, 3]));
+        if parts
+            .iter()
+            .all(|a| sorted(&a.replicas) == [11, 12, 13] && no_ext(a))
+        {
+            break;
+        }
+    }
+    assert!(
+        bed.partitions()
+            .await
+            .iter()
+            .all(|a| sorted(&a.replicas) == [11, 12, 13] && no_ext(a)),
+        "not converged: {:#?}",
+        bed.partitions().await
+    );
+    assert_eq!(
+        heavy_max, 1,
+        "heavy/unknown moves bounded by max_concurrent_moves"
+    );
+    assert_eq!(light_max, 2, "light moves ran beside the heavy one");
+    assert!(bed.stalled.is_empty(), "writes stalled: {:?}", bed.stalled);
+    bed.stop().await;
+}
+
+/// rc.3: `light_move_bytes = 0` turns the light path off (the pre-rc.3 budget).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn light_move_bytes_zero_counts_every_move() {
+    let mut bed = Bed::new(&[11], rf1_on(11), Some(2), policy(3, 2)).await;
+    bed.cfg.max_concurrent_moves = 1;
+    bed.cfg.light_move_bytes = 0;
+    bed.cost = Some(std::sync::Arc::new(|_p: u16| Some(0)));
+    bed.rebuild_controllers();
+    bed.g.put_member(12, None).await;
+    bed.g.put_member(13, None).await;
+    bed.drive_until("every partition at RF 3", |parts| {
+        parts
+            .iter()
+            .all(|a| sorted(&a.replicas) == [11, 12, 13] && no_ext(a))
+    })
+    .await;
+    assert_eq!(bed.max_in_flight, 1, "in flight {}", bed.max_in_flight);
+    bed.stop().await;
+}

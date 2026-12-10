@@ -1946,8 +1946,14 @@ pub struct ClusterSection {
     /// balancer also runs a few seconds after a replica rejoins the ISR or the membership
     /// changes (HA fix 2026-12), with or without a replication policy.
     pub leader_rebalance_interval: FriendlyDuration,
-    /// Concurrent partition moves of the placement controller (13-10; default 2).
+    /// Concurrent partition moves of the placement controller (13-10; default 2). Light
+    /// moves (see `light_move_bytes`) do not count against it.
     pub max_concurrent_moves: u32,
+    /// A partition whose log was never trimmed and holds at most this many bytes (and at
+    /// most 1024 records), measured on the meta leader's own in-ISR replica, moves without
+    /// counting against `max_concurrent_moves` (at most 32 such moves at once). 0 turns
+    /// it off (rc.3; default 4 MiB).
+    pub light_move_bytes: u64,
     /// MetaPeer gRPC encode/decode limit in bytes (Pitfall 4, 13-05; default 256 MiB).
     pub meta_max_message_bytes: u64,
     /// Phase 15 (D-P15-7): `[cluster.auto_join]`, how an ephemeral-disk node finds its
@@ -2043,6 +2049,7 @@ impl Default for ClusterSection {
             shutdown_handoff_timeout: FriendlyDuration::from_secs(30),
             leader_rebalance_interval: FriendlyDuration::from_secs(300),
             max_concurrent_moves: 2,
+            light_move_bytes: 4 * MIB,
             meta_max_message_bytes: 256 * MIB,
             auto_join: None,
         }

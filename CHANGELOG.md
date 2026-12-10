@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Fixes
+- HA formation: growing a new cluster from 1 to 3 nodes (24 partitions) reached RF 3 after
+  about 45 s, because the placement controller moved two partitions at a time and each move
+  waited up to 2.5 s for the leader's periodic ISR check. The ISR publisher now wakes as soon as
+  a follower outside the ISR fetches caught up, and moves of near-empty partitions no longer
+  count against `[cluster] max_concurrent_moves` (new `[cluster] light_move_bytes`, default
+  4 MiB, at most 1024 records and 32 such moves at once; `0` counts every move again). Measured on
+  loopback (release build, busy machine): the 1 → 3 formation reached RF 3 after 7.5–10 s
+  instead of 42–45 s, about 1–2 s of it after the joiners had opened their partitions. The ISR
+  and reassignment rules are unchanged.
 - Helm: the chart-issued API certificate names each server pod's bare hostname
   (`<release>-server-<i>`) again, as rc.1's self-signed certificate did, so clients that reach a
   pod by its short name (for example through `hostAliases`) verify it.
