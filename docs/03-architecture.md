@@ -144,7 +144,7 @@ One fjall database per partition at `state/pNNNN/`, one keyspace per table (fjal
 |---|---|---|
 | `runs` | run_id → `RunMeta{status, workflow, version, module_sha, queue, attempt, next_seq, tenant, timestamps}` | run index |
 | `events` | (run_id, seq) → event | per-run journal for replay (log segments can be truncated after snapshot) |
-| `payloads` | (run_id, kind) → bytes | input/output; large values offloaded to blob/object store |
+| `payloads` | (run_id, kind) → bytes | input (until `RunStarted` is journaled, which then holds it) / output; large values offloaded to blob/object store |
 | `ready` | (queue, priority, ready_at, run_id) → () | dispatcher queue (rebuilt into memory on leadership) |
 | `timers` | (due_at, run_id, op_id) → () | timer wheel source: guest timers, wait timeouts and the reserved ops (§2.2) |
 | `effects` | (run_id, op_id) → status | in-flight effects (observability; replay re-drives them) |

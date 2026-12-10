@@ -327,7 +327,8 @@ pub struct StartRun {
     /// Task queue.
     #[prost(string, tag = "4")]
     pub queue: String,
-    /// Run input.
+    /// Run input. Not stored when `run_started` is set (rc.3: the RunStarted event embeds
+    /// the input and is its only copy; submitters leave this empty then).
     #[prost(message, optional, tag = "5")]
     pub input: Option<PayloadRef>,
     /// Idempotency key (empty = none).

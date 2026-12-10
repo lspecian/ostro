@@ -9,7 +9,8 @@
 //! - [`ready_entries`]: every `ready` row of every queue, in key order (queue, priority
 //!   descending, ready time, run).
 //! - [`journal_rows`]: a run's journal from a sequence number on.
-//! - [`run_record`], [`run_payload`]: one run's record and its input/result payload refs.
+//! - [`run_record`], [`run_payload`]: one run's record and its input/result payload refs;
+//!   [`run_input`]: where the input lives (the `PAYLOAD_INPUT` row or RunStarted, rc.3).
 //! - [`runs_page`]: runs in key order (partition, then uuid v7 = creation time order).
 //! - [`effect_row`], [`open_effects`]: a run's in-flight effects (`effects` rows, Phase 6
 //!   plan 06-03). The bridge's `SendGate` (06-14) checks `effect_row` before sending.
@@ -160,6 +161,37 @@ pub fn run_payload(
     r.get(Table::Payloads, &payload_key(run, kind))?
         .map(|v| PayloadRef::decode(&*v).map_err(|e| codec("payload ref", e)))
         .transpose()
+}
+
+/// Where a run's input is stored (rc.3 input dedup, see [`run_input`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunInputRef {
+    /// The `PAYLOAD_INPUT` row: the raw input bytes (a run without RunStarted yet).
+    Raw(PayloadRef),
+    /// The payload of the RunStarted event at seq 0 (`kind`): the input is
+    /// `RunStarted.input.data` of the decoded event.
+    RunStarted { kind: u32, payload: PayloadRef },
+}
+
+/// The run input's location: the `PAYLOAD_INPUT` row when present, else the RunStarted
+/// journal row at seq 0. The input is stored once: a StartRun carrying `run_started` writes
+/// no row, and the executor's RunStarted append removes it. `None` = neither (an expired
+/// run, or a run started without input). `PartitionHandle::run_input` resolves the bytes.
+pub fn run_input(r: &StoreReader, run: &RunId) -> Result<Option<RunInputRef>, StoreError> {
+    if let Some(p) = run_payload(r, run, PAYLOAD_INPUT)? {
+        return Ok(Some(RunInputRef::Raw(p)));
+    }
+    let Some(v) = r.get(Table::Events, &event_key(run, 0))? else {
+        return Ok(None);
+    };
+    let ev = JournalEvent::decode(&*v).map_err(|e| codec("journal event", e))?;
+    if ev.kind != ostro_types::journal::EventKind::RunStarted.code() {
+        return Ok(None);
+    }
+    Ok(ev.payload.map(|payload| RunInputRef::RunStarted {
+        kind: ev.kind,
+        payload,
+    }))
 }
 
 /// Up to `limit` runs in key order, strictly after `after` (from the start if `None`).

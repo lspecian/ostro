@@ -918,13 +918,13 @@ async fn continue_as_new_through_apply_starts_the_successor_with_lineage() {
     assert_eq!(s.retention_ms, 9_999);
     assert_eq!(s.next_seq, 0);
     // The successor's input is the continuation input.
-    let input = query::run_payload(&f.handle.reader(), &succ, query::PAYLOAD_INPUT)
+    let input = f
+        .handle
+        .run_input(&succ)
+        .await
         .expect("read")
         .expect("input");
-    assert_eq!(
-        &f.handle.fetch_payload(&input).await.expect("bytes")[..],
-        b"{\"n\":1}"
-    );
+    assert_eq!(&input[..], b"{\"n\":1}");
 }
 
 #[tokio::test]

@@ -59,7 +59,8 @@ use crate::store::keys::{
 use crate::store::values::{self, ReadySlot, ReadyValue, RunRecord, RunStatus};
 use crate::store::{ApplyBatch, StoreError, Table};
 
-/// `payloads` kind of the run input.
+/// `payloads` kind of the run input. Present only while the run has no RunStarted at seq 0
+/// (rc.3 input dedup); afterwards the input lives in that event (`query::run_input`).
 pub(crate) const PAYLOAD_INPUT: u8 = 0;
 /// `payloads` kind of the run result.
 pub(crate) const PAYLOAD_RESULT: u8 = 1;
@@ -97,6 +98,19 @@ pub(crate) fn load_run(
 
 pub(crate) fn store_run(b: &mut ApplyBatch<'_>, run: &RunId, rec: &RunRecord) {
     b.insert(Table::Runs, run_key(run), values::encode(rec));
+}
+
+/// rc.3 (input dedup): a batch journaling RunStarted at seq 0 makes the event the home of
+/// the run input, so the `PAYLOAD_INPUT` row (written by a StartRun without `run_started`)
+/// is removed (blind). The row's blob, if any, is then unreferenced and the blob GC
+/// collects it. Kind code only, no decode.
+pub(crate) fn drop_input_row(b: &mut ApplyBatch<'_>, run: &RunId, events: &[JournalEvent]) {
+    if events
+        .first()
+        .is_some_and(|ev| ev.seq == 0 && ev.kind == EventKind::RunStarted.code())
+    {
+        b.remove(Table::Payloads, payload_key(run, PAYLOAD_INPUT));
+    }
 }
 
 /// Writes one journal row: key `run ‖ seq`, value the prost [`JournalEvent`]
@@ -374,7 +388,13 @@ pub(crate) fn start_run(
         continued_to: None,
         pause: None,
     };
-    if let Some(input) = &s.input {
+    // rc.3 (input dedup): the input is stored once. A StartRun that carries its RunStarted
+    // (seq 0, input embedded) gets no `PAYLOAD_INPUT` row: the event is the input's home
+    // (`query::run_input`). Otherwise the row holds it until the executor journals
+    // RunStarted (`drop_input_row`).
+    if s.run_started.is_none()
+        && let Some(input) = &s.input
+    {
         b.insert(
             Table::Payloads,
             payload_key(&run, PAYLOAD_INPUT),
@@ -638,6 +658,7 @@ pub(crate) fn apply_events_appended(
     }
     rec.next_seq = new_next;
     if e.from_seq == 0 && n > 0 {
+        drop_input_row(b, &run, &e.events);
         // B1: this batch wrote seq 0. Pending signals are journaled after its events and
         // before its intents (05-08).
         waits::on_first_events(b, &run, &mut rec, actions)?;

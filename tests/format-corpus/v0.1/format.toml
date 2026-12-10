@@ -2,35 +2,36 @@
 # tests/format_corpus.rs compares state_hash, leo, applied and every per-table digest;
 # the full digest is informational (placeholder keyspaces may be added, RESERVATIONS §6).
 format = "v0.1"
-ostro = "0.1.0"
+ostro = "1.0.0-rc.2"
 partitions = 2
 wal_rotation_bytes = 4096
-total_bytes = 418768
+total_bytes = 441833
 runs = 48
 
 [[partition]]
 id = 0
-digest = "312ae9097ad5c4dc9ef186c872a39e71d659cd34e8a7cada89c28745060b926a"
-state_hash = "c84c971071d9fe3d9954e45e2db39a09ee60b1da98abff2bfe13721b4bc9c106"
+digest = "8d2fc687415f673edd177a32d9b56ca421381e871b4384d5e5426af65e6fec48"
+state_hash = "86440a6cbd1b7025c8c22f1f7cf8c31313a157cf69bc769e6e48aece5493a5c9"
 leo = 72
 applied = 72
 
 [partition.tables]
 children = "7c79ad6b2a2b191eb1b5cd632fac5edb11f59ebe38092863b6d11b743b77d822"
-dedupe = "05d16c760f80e1f2f111f8d2a73be0a4e331b41ca42e5a750fd7cca92e31d0d4"
+dedupe = "b8df1b6d8fa66eb6881779502207181d647d1fbb8a07729ba10c36e5b57539d6"
 dlq = "b7a65655f63200be6621a6701205c3bf5eee3c47b58aac2398d0bed874dec6f9"
 effects = "6cd4d4ed8005202737f53a861e4b8b3741c61268a42e6ac2e8aedb30d5e4df9f"
-events = "c701b85b9693e8694379729860a7d1e18e68c7a4e1fd2432f82f43198075a7e8"
+events = "9ba9f39142efd3a1d8bc58ba6b538b9c3a9b3c7f4f1c7e283df7a7b76b8f6d43"
 inbound_seen = "d505f51574c66ebe13b0088379b4f5938c437e3cfec0fc4ba911841280358b06"
-inbox = "f8b0d4799559f5926ec05c6e5adde1641b206653f84e7f9d952b79c16e26f25a"
-meta = "0313f48273e72fed32855895bb7d81fff74736edea0a25bf25a1cd848c81c099"
+inbox = "7df2afe2507dc0ff2cba79936bb057891b80b831b1a468b2d212ddf95d9ee1e3"
+meta = "93c238dd8a7503a4eabc5c55cb77bff481e17b8aec8ba78720d195dbfd498e16"
 outbox = "a2026b2be559fed20bef7b79ea93fc3f690ab6a09524115915873a200a1c5ac8"
-payloads = "8cb03e0cdcdcbd3e5bda5f40fdd5e5680d60f2a7a8c1dec97b05692b657714a5"
-ready = "2609eee9e209c473dc9cfd16afc114acc5e7640924d78f41738c89ad1b6d4402"
-running = "9dbab10e67b58524bab7aed8f9d88ea800cae4c70e7fdad53a4d828b2b81e70e"
-runs = "7a03ef1e0b67d297dd104c07166cf9815ae1cd9d24abdf5abb940d19795674c8"
-signal_seen = "91160843a690faeafd6cf320d4c332113884ba3a8686f937fa120aeb9b90489a"
-timers = "a045451981fc447ef4dc2416737d332957ba60a65d7bbb24f3f758df0f64771e"
+payloads = "a01ae49dffa0a14e7f2bb814b66e0d36afcf24f64a419ae47b091eff8f5e6cf3"
+ready = "f2b5a0dbaf923263cc233bfc34101602a723f3e18f8855d99bddf6ef4b41e919"
+running = "b30fbfff3e4d217ecc2581f69df2f266d6cbc36f03e4948f4bbc05fed6286f1a"
+runs = "a55a87a643379458dc43cd40cf52308b0608ccaf9e4c9f61640e59d68d848b1a"
+schedule_state = "0a09033d823f55add374d288843783613a05a255fc509f77d14b62847cb352ce"
+signal_seen = "655df47d46530425c77186c687a21cec955a94b08a04a8452bf2703fb124a782"
+timers = "626ac234a2d7735c8107b84e07d044a97b45d9cb55506e5b0938f7c3375afc5e"
 waits = "dbf16a9a58cc62de9bee812cf3a1e314a3d0e3264fb0ec16dfa227cf813dea44"
 
 [partition.rows]
@@ -43,10 +44,11 @@ inbound_seen = 1
 inbox = 5
 meta = 6
 outbox = 0
-payloads = 30
+payloads = 17
 ready = 11
 running = 6
 runs = 24
+schedule_state = 0
 signal_seen = 2
 timers = 15
 waits = 0
@@ -76,27 +78,28 @@ waits = 0
 
 [[partition]]
 id = 1
-digest = "c0e7aaabf3390370a4054da7b7c4fadc7d200a52d6f0cf134858577d0373cb47"
-state_hash = "65a56bb933dfa4bec05834dd2fcd54bf556207e165fc4ffcb6372940e5b09b42"
+digest = "aa5a201221b29c4e2f58fd882acc146431b604c91c358a0fd2dc4271905fd6a7"
+state_hash = "1a30014ef0802b353f3d28718d53b86894acfebcefb620e0c53eac530cdcd71f"
 leo = 70
 applied = 70
 
 [partition.tables]
-children = "c9e5a1b85e45ef2d8263343d79a85c09500ee49405c27d0d587fd720595c5447"
-dedupe = "d60705970441727a7bcdcd016bc9fe037d21903a687f24d4c518de4e2f0424d3"
+children = "d1342055e9ca4925af744dbe0dc3033add795c5ab8939cc21cf89b55ef008023"
+dedupe = "417244ef6995835d3bd299e291c3571a4ece31dd5f3b465e946979d0e1c91aef"
 dlq = "b7a65655f63200be6621a6701205c3bf5eee3c47b58aac2398d0bed874dec6f9"
 effects = "6cd4d4ed8005202737f53a861e4b8b3741c61268a42e6ac2e8aedb30d5e4df9f"
-events = "1faceffe5342ea3302141785eb5760a684e1179d9fcc12ab855f772e3367fa28"
+events = "44585ed222509a76463de9a1c643a188a56c4992e880b2349b1b85b728f0077d"
 inbound_seen = "c8f85140da57e4dc9d47be0d1bf0e7c5fa04a2c18eec42ea269a5f51b38d8d73"
-inbox = "7c22d13dfa0ac335dd039e40cb635184a9b93d581341446ff85c29372a0d6153"
-meta = "ecf07ac02af44003470cd94acded33da0f94dae79b79a8b700717be87cf1340d"
+inbox = "383aebcbe7182087cee8c6cf789757ec93b7f1fbe3732d2b8ae95c4688b47e5e"
+meta = "676e0d925e507a3c2abb7c0354f99fc5e5c40f3e1dafd661bd47d12c379a4a9f"
 outbox = "a2026b2be559fed20bef7b79ea93fc3f690ab6a09524115915873a200a1c5ac8"
-payloads = "9e16f96a66cf3f5d36eefe2148cf7a328b6e651ee08cb936765ad9d5834efbc4"
-ready = "dcb3a9acb50f25c8486a4955b50ce93d20aa6eb24ebf470e0743eafa4280bf26"
-running = "cf5d251e9c685cfbbb18384b4e64e7f5c7da12f2461db176583a3e62943455ab"
-runs = "8d21b499d5753ba368aeacf5ff26dafe428f8bc3f6902afdcba3cb7dc76a9a54"
+payloads = "9e45cfa5230e792e68a2207a664e4b8806c56c111f6a66c6cd83e86b9a3c4d0d"
+ready = "47e9025caf17beedfa1aa6804780d551df3b43227a8aaa33af2dbd812a071704"
+running = "36e97205741f949dc045cd715bc3c8150f512aea562a4b2fbefbdc97617e7b3e"
+runs = "fb4c42be73cbc0afe31dfa674fd81f74883b51351fc82c25348ff3e08bbfc40f"
+schedule_state = "0a09033d823f55add374d288843783613a05a255fc509f77d14b62847cb352ce"
 signal_seen = "4518f020f619731f24aae95378194456a4eba0db0c32599a6a165d95cbecee8d"
-timers = "a074521835526ed6c2fc61246c87bff2ef206e636b50be30ce7b1e2c9ec132bc"
+timers = "e26e3755e7d00b7ed3e1866e3cb2063b219915e0824332f80236bfbbc1fb6e28"
 waits = "dbf16a9a58cc62de9bee812cf3a1e314a3d0e3264fb0ec16dfa227cf813dea44"
 
 [partition.rows]
@@ -109,10 +112,11 @@ inbound_seen = 2
 inbox = 2
 meta = 6
 outbox = 0
-payloads = 29
+payloads = 15
 ready = 13
 running = 5
 runs = 24
+schedule_state = 0
 signal_seen = 0
 timers = 17
 waits = 0

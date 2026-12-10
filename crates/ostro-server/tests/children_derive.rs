@@ -522,17 +522,13 @@ async fn attached_child_start_is_derived_and_delivered_once() {
     assert_eq!(rec.rng_seed.len(), 32);
     assert_ne!(rec.rng_seed, vec![0x5a; 32], "fresh seed");
     assert_eq!(rec.run_timeout_ms, Some(9_000), "options win");
-    let input = query::run_payload(&fx.handle.reader(), &child, query::PAYLOAD_INPUT)
+    let input = fx
+        .handle
+        .run_input(&child)
+        .await
         .expect("read")
         .expect("input");
-    assert_eq!(
-        fx.handle
-            .fetch_payload(&input)
-            .await
-            .expect("bytes")
-            .as_ref(),
-        b"{\"n\":7}"
-    );
+    assert_eq!(input.as_ref(), b"{\"n\":7}");
     // No completion journaled for the op (no more `unsupported`).
     assert_eq!(fx.journal(&run).await.len(), 2);
 

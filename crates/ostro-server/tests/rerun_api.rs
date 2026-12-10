@@ -568,7 +568,20 @@ async fn shared_input_blob_survives_gc_after_the_source_expires() {
     s.deploy_guest("p11-rerun", None).await;
     s.deploy_guest("p11-rerun-v2", None).await;
     activate(&s, "pipeline", 1).await;
-    let pad = "x".repeat(300_000);
+    // rc.3: the input is stored once, inside RunStarted (seq 0), which the rerun copies
+    // verbatim. Pseudo-random text so the (compressed) event stays above the inline limit.
+    let mut x: u32 = 0x9e37_79b9;
+    let pad: String = (0..400_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            char::from(
+                b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
+                    [(x % 64) as usize],
+            )
+        })
+        .collect();
     let (src, rec) = run_pipeline(
         &s,
         json!({"fail_at": 3, "pad": pad}),
@@ -576,14 +589,21 @@ async fn shared_input_blob_survives_gc_after_the_source_expires() {
     )
     .await;
     assert_eq!(rec.status, RunStatus::Failed, "{rec:?}");
-    let input = {
-        let h = s.handle_of(&src);
-        query::run_payload(&h.reader(), &src, query::PAYLOAD_INPUT)
+    let seq0 = |r: &RunId| {
+        let h = s.handle_of(r);
+        query::journal_rows(&h.reader(), r, 0, 1)
             .expect("read")
-            .expect("input")
+            .remove(0)
+            .2
     };
+    let input = seq0(&src);
+    assert_eq!(
+        query::run_payload(&s.handle_of(&src).reader(), &src, query::PAYLOAD_INPUT).expect("read"),
+        None,
+        "the input is stored once, in RunStarted"
+    );
     let Some(payload_ref::Kind::Blob(b)) = input.kind.clone() else {
-        panic!("a 300 KB input is a blob: {input:?}");
+        panic!("a 400 KB incompressible input's RunStarted is a blob: {input:?}");
     };
     let blob = ostro_blob::BlobRef {
         sha256: b.sha256.as_slice().try_into().expect("sha"),
@@ -598,13 +618,11 @@ async fn shared_input_blob_survives_gc_after_the_source_expires() {
     assert_eq!(st, StatusCode::CREATED, "{v}");
     let run = new_run(&v);
     assert_eq!(terminal(&s, &run).await.status, RunStatus::Completed);
-    let rinput = {
-        let h = s.handle_of(&run);
-        query::run_payload(&h.reader(), &run, query::PAYLOAD_INPUT)
-            .expect("read")
-            .expect("input")
-    };
-    assert_eq!(rinput, input, "the rerun shares the source's input ref");
+    let rinput = seq0(&run);
+    assert_eq!(
+        rinput, input,
+        "the rerun shares the source's RunStarted (input) blob"
+    );
 
     // The source expires (its retention is 3 s; the rerun has the default retention).
     let h = s.handle_of(&src);
@@ -651,6 +669,14 @@ async fn shared_input_blob_survives_gc_after_the_source_expires() {
         .await
         .expect("input");
     assert_eq!(bytes.len() as u64, blob.len);
+    let rin = s
+        .handle_of(&run)
+        .run_input(&run)
+        .await
+        .expect("read")
+        .expect("input");
+    let rin: serde_json::Value = serde_json::from_slice(&rin).expect("json");
+    assert_eq!(rin["pad"], json!(pad), "the rerun reads the source's input");
     s.shutdown().await;
 }
 

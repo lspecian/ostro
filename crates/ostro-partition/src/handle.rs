@@ -246,6 +246,36 @@ impl<L: ReplicatedLog> PartitionHandle<L> {
         }
     }
 
+    /// The run input bytes (rc.3 input dedup): the `PAYLOAD_INPUT` row's payload, else
+    /// `RunStarted.input.data` of the journal's seq 0 ([`crate::query::run_input`]). The
+    /// bytes are identical either way (RunStarted embeds the input verbatim). `None` = no
+    /// input stored.
+    pub async fn run_input(&self, run: &RunId) -> Result<Option<Bytes>, PartitionError> {
+        use crate::query::RunInputRef;
+        let reader = self.reader();
+        let r = *run;
+        let src = tokio::task::spawn_blocking(move || crate::query::run_input(&reader, &r))
+            .await
+            .map_err(|e| PartitionError::Failed(format!("input read task: {e}")))??;
+        match src {
+            None => Ok(None),
+            Some(RunInputRef::Raw(p)) => self.fetch_payload(&p).await.map(Some),
+            Some(RunInputRef::RunStarted { kind, payload }) => {
+                let bytes = self.fetch_payload(&payload).await?;
+                let ev = ostro_types::journal::decode_event(0, kind, &bytes)
+                    .map_err(|e| StoreError::Codec(format!("run {run}: RunStarted decode: {e}")))?;
+                match ev.body {
+                    ostro_types::journal::EventBody::RunStarted(rs) => {
+                        Ok(Some(Bytes::from(rs.input.data)))
+                    }
+                    _ => {
+                        Err(StoreError::Codec(format!("run {run}: seq 0 is not RunStarted")).into())
+                    }
+                }
+            }
+        }
+    }
+
     pub fn read_run(&self, run: &RunId) -> Result<Option<RunRecord>, PartitionError> {
         match self.reader().get(Table::Runs, &run_key(run))? {
             Some(v) => Ok(Some(values::decode(&v)?)),

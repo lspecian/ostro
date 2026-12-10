@@ -133,12 +133,9 @@ impl Fixture {
         let rec = self.record();
         let input = self
             .handle
-            .fetch_payload(
-                &query::run_payload(&self.handle.reader(), &self.run, query::PAYLOAD_INPUT)
-                    .expect("read")
-                    .expect("input"),
-            )
+            .run_input(&self.run)
             .await
+            .expect("read")
             .expect("input bytes");
         build_run_started(
             &rec,

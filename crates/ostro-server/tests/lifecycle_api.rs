@@ -739,17 +739,10 @@ async fn retry_resume_restart_and_completed_rest_and_grpc() {
         s.wait_status(&rid(&new_id), RunStatus::Failed, LIMIT).await;
         assert_eq!(
             s.handle_of(&rid(&new_id))
-                .fetch_payload(
-                    &query::run_payload(
-                        &s.handle_of(&rid(&new_id)).reader(),
-                        &rid(&new_id),
-                        query::PAYLOAD_INPUT
-                    )
-                    .expect("read")
-                    .expect("input")
-                )
+                .run_input(&rid(&new_id))
                 .await
-                .expect("fetch")
+                .expect("read")
+                .expect("input")
                 .as_ref(),
             br#"{"wrong":true}"#
         );

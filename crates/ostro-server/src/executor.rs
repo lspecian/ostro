@@ -145,7 +145,7 @@ use ostro_engine::runtime::{Prepared, Runtime};
 use ostro_engine::sink::{
     Activate, ActivationOutcome, ActivationSink, AppendError, GuestLogRecord, RunRef,
 };
-use ostro_partition::{ExecOutcome, Executor, Job, LeaseRenewer, PartitionHandle, query};
+use ostro_partition::{ExecOutcome, Executor, Job, LeaseRenewer, PartitionHandle};
 use ostro_types::command::{CompleteRun, Derived, EnqueueReady, TerminalStatus, derived::Intent};
 use ostro_types::command::{MAX_PAUSE_DETAIL_LEN, PAUSE_REASON_RETRIES_EXHAUSTED, PauseRun};
 use ostro_types::journal::{Event, EventBody};
@@ -1420,21 +1420,12 @@ impl EngineExecutor {
         record: &ostro_partition::store::values::RunRecord,
         sha: &[u8; 32],
     ) -> Result<Vec<Event>, StartErr> {
-        let reader = handle.reader();
-        let pref = tokio::task::spawn_blocking(move || {
-            query::run_payload(&reader, &run, query::PAYLOAD_INPUT)
-        })
-        .await
-        .map_err(|e| StartErr::Transient(format!("input read task: {e}")))?
-        .map_err(|e| StartErr::Transient(format!("input read: {e}")))?;
-        let bytes = match pref {
-            Some(p) => handle
-                .fetch_payload(&p)
-                .await
-                .map_err(|e| StartErr::Transient(format!("input payload: {e}")))?
-                .to_vec(),
-            None => Vec::new(),
-        };
+        let bytes = handle
+            .run_input(&run)
+            .await
+            .map_err(|e| StartErr::Transient(format!("input read: {e}")))?
+            .map(|b| b.to_vec())
+            .unwrap_or_default();
         first_events(record, input_payload(bytes), &ostro_blob::hex(sha))
             .map_err(|e| StartErr::Fatal(e.to_string()))
     }

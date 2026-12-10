@@ -379,21 +379,13 @@ async fn restart(
 ) -> Result<RetryResponse, ApiError> {
     // Phase 13 (13-18): a retired module takes no new run (as a start).
     crate::rerun::check_restart_module(cp.meta().view(), rec.module_sha.as_ref())?;
-    let reader = old_handle.reader();
-    let input = tokio::task::spawn_blocking(move || {
-        query::run_payload(&reader, &old, query::PAYLOAD_INPUT)
-    })
-    .await
-    .map_err(task_error)?
-    .map_err(store_error)?;
-    // Inline refs are self-contained and blob refs name the node-wide, content-addressed
-    // blob store, so the predecessor's input ref is valid on any partition.
-    let input = input.unwrap_or_else(|| PayloadRef::inline(Bytes::from_static(b"null")));
-    // D24 (05-25): the successor's RunStarted carries the input bytes (a blob ref is read).
+    // D24 (05-25): the successor's RunStarted carries the input bytes (rc.3: the
+    // predecessor's input row, or its RunStarted's input).
     let input_bytes = old_handle
-        .fetch_payload(&input)
+        .run_input(&old)
         .await
-        .map_err(partition_error)?;
+        .map_err(partition_error)?
+        .unwrap_or_else(|| Bytes::from_static(b"null"));
 
     let uuid = uuid::Uuid::now_v7();
     // Phase 13 (13-18): a partition this node leads (the StartRun is built on local
@@ -411,7 +403,8 @@ async fn restart(
         workflow: rec.workflow,
         workflow_version: rec.workflow_version,
         queue: rec.queue,
-        input: Some(input),
+        // rc.3: the input travels in `run_started` only (`attach_run_started`).
+        input: None,
         idempotency_key: Vec::new(),
         conflict_policy: cmd::ConflictPolicy::ReturnExisting as i32,
         concurrency_key: rec.concurrency_key,

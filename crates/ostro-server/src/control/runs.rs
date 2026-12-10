@@ -419,11 +419,9 @@ pub(crate) async fn start_run(
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed)
         .map_err(|e| ApiError::internal(format!("OS random source unavailable: {e}")))?;
+    // rc.3 (input dedup): the input travels only inside the pre-encoded RunStarted
+    // (`attach_run_started`), so it is stored once.
     let input_bytes = Bytes::from(req.input_json);
-    let input = handle
-        .prepare_payload(input_bytes.clone())
-        .await
-        .map_err(partition_error)?;
 
     let now = cp.now_ms();
     let start = StartRun {
@@ -431,7 +429,7 @@ pub(crate) async fn start_run(
         workflow,
         workflow_version: wf.version,
         queue,
-        input: Some(input),
+        input: None,
         idempotency_key: idem.map(String::into_bytes).unwrap_or_default(),
         conflict_policy: policy as i32,
         concurrency_key: req.concurrency_key.unwrap_or_default(),
@@ -469,6 +467,10 @@ pub(crate) async fn start_run(
 /// input. The encoded event goes through `prepare_payload` like any payload: inline up to
 /// 256 KiB, else a durable blob written before the command is appended. Apply journals it
 /// verbatim at seq 0 and the executor skips its own RunStarted append (`next_seq > 0`).
+///
+/// rc.3 (input dedup): `start.input` is cleared. The RunStarted event embeds the input, and
+/// it is the only copy stored (apply writes no `PAYLOAD_INPUT` row for such a start; readers
+/// use `PartitionHandle::run_input`).
 pub(crate) async fn attach_run_started(
     handle: &PartitionHandle<PartitionLog>,
     mut start: StartRun,
@@ -486,6 +488,7 @@ pub(crate) async fn attach_run_started(
         payload: Some(payload),
         ..Default::default()
     });
+    start.input = None;
     Ok(start)
 }
 

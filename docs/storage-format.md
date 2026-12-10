@@ -131,7 +131,7 @@ There are 16 fjall keyspaces per partition (13 in Phase 2; `running` added by 04
 | 0 | `meta` | ASCII key name (§7) | see §7 |
 | 1 | `runs` | run (18) | postcard `RunRecord` |
 | 2 | `events` | run ‖ seq u64 | prost `JournalEvent` |
-| 3 | `payloads` | run ‖ kind u8 (0 = input, 1 = result) | prost `PayloadRef` |
+| 3 | `payloads` | run ‖ kind u8 (0 = input, 1 = result) | prost `PayloadRef`. Since 1.0.0-rc.3 the input row (0) exists only while the run has no `RunStarted` at seq 0: a `StartRun` carrying `run_started` writes none, and the `EventsAppended` that journals `RunStarted` at seq 0 removes it. The input is then `RunStarted.input` (stored once; `query::run_input`) |
 | 4 | `ready` | str queue ‖ !(priority as u32 ^ 0x8000_0000) u32 (higher priority first) ‖ ready_at_ms u64 ‖ run | postcard `ReadyValue { concurrency_key }` |
 | 5 | `timers` | due_at_ms u64 ‖ run ‖ op u64 (op `u64::MAX` = delayed run start) | empty |
 | 6 | `inbox` | two shapes (§13): legacy run ‖ `0xFFFF` u16 ‖ n u64, and signal run ‖ str name ‖ n u64 | legacy: postcard `InboxMsg` (ChildCompleted / CancelRequested / TimerFired; TimerFired is no longer written since 04-13); signal: postcard `SignalSlot` |

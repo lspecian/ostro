@@ -749,14 +749,14 @@ async fn restart_with_key(
     let cp = &ctx.cc.partitions;
     // Phase 13 (13-18): a retired module takes no new run (as a start).
     crate::rerun::check_restart_module(ctx.cc.meta.view(), rec.module_sha.as_ref())?;
-    let reader = old_handle.reader();
-    let input = tokio::task::spawn_blocking(move || {
-        query::run_payload(&reader, &old, query::PAYLOAD_INPUT)
-    })
-    .await
-    .map_err(task_error)?
-    .map_err(store_error)?;
-    let input = input.unwrap_or_else(|| PayloadRef::inline(Bytes::from_static(b"null")));
+    // rc.3: the source's input row, or its RunStarted's input (`run_input`). The bytes go
+    // inline: `keyed_start` builds the new run's RunStarted from them and clears `input`.
+    let input = old_handle
+        .run_input(&old)
+        .await
+        .map_err(partition_error)?
+        .unwrap_or_else(|| Bytes::from_static(b"null"));
+    let input = PayloadRef::inline(input);
     let uuid = uuid::Uuid::now_v7();
     let p = partition_for_key(&rec.workflow, key.as_bytes(), cp.partition_count());
     let run = RunId::new(p, uuid);

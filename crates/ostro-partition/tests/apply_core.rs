@@ -1034,3 +1034,74 @@ fn apply_chunk_multi_batch() {
     assert_eq!(h.cur.next, Offset(4));
     assert!(h.run(&rid(0, 3)).is_none());
 }
+
+// ---------------------------------------------------------------- input dedup (rc.3)
+
+/// The run input is stored once: a StartRun carrying `run_started` writes no
+/// `PAYLOAD_INPUT` row (the event embeds the input), and the executor's RunStarted append at
+/// seq 0 removes the row a StartRun without `run_started` wrote. `query::run_input` follows.
+#[test]
+fn input_stored_once() {
+    use ostro_partition::query::{RunInputRef, run_input};
+    use ostro_types::journal::EventKind;
+    let started = |payload: &'static [u8]| JournalEvent {
+        seq: 0,
+        kind: EventKind::RunStarted.code(),
+        payload: inline(payload),
+        ..Default::default()
+    };
+    let mut h = H::new(0);
+    assert_eq!(h.apply(1, &la(1)), ApplyOutcome::Accepted);
+
+    // API path: run_started set (input set too: ignored).
+    let r1 = rid(0, 1);
+    let mut s = start(&r1);
+    s.run_started = Some(started(b"rs1"));
+    assert_eq!(h.apply(1, &Command::start_run(s)), ApplyOutcome::Accepted);
+    assert!(h.get(Table::Payloads, &payload_key(&r1, 0)).is_none());
+    assert_eq!(
+        run_input(&h.store.reader(), &r1).expect("read"),
+        Some(RunInputRef::RunStarted {
+            kind: EventKind::RunStarted.code(),
+            payload: inline(b"rs1").unwrap()
+        })
+    );
+
+    // Executor path: the row until RunStarted is journaled at seq 0.
+    let r2 = rid(0, 2);
+    assert_eq!(h.apply(1, &start_cmd(&r2)), ApplyOutcome::Accepted);
+    assert_eq!(
+        run_input(&h.store.reader(), &r2).expect("read"),
+        Some(RunInputRef::Raw(inline(b"in").unwrap()))
+    );
+    assert_eq!(h.apply(1, &grant(&r2, 1, 1)), ApplyOutcome::Accepted);
+    // A seq-0 batch that does not start with RunStarted keeps the row.
+    let r3 = rid(0, 3);
+    assert_eq!(h.apply(1, &start_cmd(&r3)), ApplyOutcome::Accepted);
+    assert_eq!(h.apply(1, &grant(&r3, 1, 1)), ApplyOutcome::Accepted);
+    assert_eq!(
+        h.apply(1, &events(&r3, (1, 1), 0, vec![ev(0)], vec![])),
+        ApplyOutcome::Accepted
+    );
+    assert!(h.get(Table::Payloads, &payload_key(&r3, 0)).is_some());
+
+    assert_eq!(
+        h.apply(
+            1,
+            &events(&r2, (1, 1), 0, vec![started(b"rs2"), ev(1)], vec![])
+        ),
+        ApplyOutcome::Accepted
+    );
+    assert!(h.get(Table::Payloads, &payload_key(&r2, 0)).is_none());
+    assert_eq!(
+        run_input(&h.store.reader(), &r2).expect("read"),
+        Some(RunInputRef::RunStarted {
+            kind: EventKind::RunStarted.code(),
+            payload: inline(b"rs2").unwrap()
+        })
+    );
+    assert_eq!(
+        run_input(&h.store.reader(), &rid(0, 9)).expect("read"),
+        None
+    );
+}

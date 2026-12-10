@@ -218,18 +218,9 @@ async fn source_input(
     handle: &ostro_partition::PartitionHandle<ostro_log::PartitionLog>,
     run: &RunId,
 ) -> serde_json::Value {
-    let reader = handle.reader();
-    let r = *run;
-    let p = match tokio::task::spawn_blocking(move || {
-        query::run_payload(&reader, &r, query::PAYLOAD_INPUT)
-    })
-    .await
-    {
-        Ok(Ok(Some(p))) => p,
-        _ => return serde_json::Value::Null,
-    };
-    match handle.fetch_payload(&p).await {
-        Ok(b) => serde_json::from_slice(&b)
+    match handle.run_input(run).await {
+        Ok(None) => serde_json::Value::Null,
+        Ok(Some(b)) => serde_json::from_slice(&b)
             .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&b).into())),
         Err(e) => {
             debug!(%run, error = %e, "hook input fetch failed");

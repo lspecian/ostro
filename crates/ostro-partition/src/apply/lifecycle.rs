@@ -556,6 +556,7 @@ pub(crate) fn complete_continued_as_new(
     let n = e.events.len() as u64;
     rec.next_seq = e.from_seq.saturating_add(n);
     if e.from_seq == 0 && n > 0 {
+        super::run::drop_input_row(b, run, &e.events);
         waits::on_first_events(b, run, &mut rec, actions)?;
     }
     for d in &e.derived {

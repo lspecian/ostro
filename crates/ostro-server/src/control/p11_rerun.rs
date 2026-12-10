@@ -36,8 +36,8 @@
 //!    resolve identically). Still over → 413 `rerun_prefix_too_large`.
 //! 7. **Submit.** StartRun with the new id, the source workflow / queue / tenant /
 //!    priority / concurrency key / traceparent / run timeout, retention and
-//!    schedule-to-start from the current policy (as a start without overrides), `rng_seed` and
-//!    `input` PayloadRef of the source, user tags (older `__ostro/rerun_from=` and
+//!    schedule-to-start from the current policy (as a start without overrides), `rng_seed`, no
+//!    `input` (rc.3: it lives in the copied RunStarted), user tags (older `__ostro/rerun_from=` and
 //!    `__ostro/on_failure_of=` dropped) plus `__ostro/rerun_from=<cut>` (more than
 //!    [`MAX_RUN_TAGS`] → 400 `limit: tags`), `retry_of` = source, no parent (reruns are
 //!    detached), the target `module_sha` / `workflow_version`, fields 40/41, and the
@@ -57,7 +57,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use bytes::Bytes;
 use ostro_api::phase11::{
     RerunCut, RerunCutsView, RerunFrom, RerunRequest, RerunResponse, RerunVersion, limit_error,
     reason, reason_error, rerun_cut_unsafe,
@@ -549,15 +548,6 @@ async fn rerun(ctx: &P11Ctx, req: RerunRequest) -> Result<RerunResponse, ApiErro
     let src_handle = &cp.partition(src.run.partition())?;
     let mut rows = source_rows(src_handle, src.run, cut).await?;
     let run_started = rows.remove(0);
-    let src_run = src.run;
-    let reader = src_handle.reader();
-    let input = tokio::task::spawn_blocking(move || {
-        query::run_payload(&reader, &src_run, query::PAYLOAD_INPUT)
-    })
-    .await
-    .map_err(task_error)?
-    .map_err(store_error)?
-    .unwrap_or_else(|| PayloadRef::inline(Bytes::from_static(b"null")));
     let now = ctx.cc.now_ms();
     let rec = src.rec;
     // Retention and schedule-to-start follow the current policy (workflow, queue, then
@@ -575,7 +565,9 @@ async fn rerun(ctx: &P11Ctx, req: RerunRequest) -> Result<RerunResponse, ApiErro
         workflow: workflow.clone(),
         workflow_version: version,
         queue: rec.queue,
-        input: Some(input),
+        // rc.3: the input lives in the copied RunStarted (seq 0) only; apply writes no
+        // input row for a StartRun with `run_started`.
+        input: None,
         idempotency_key: dedupe.clone().map(String::into_bytes).unwrap_or_default(),
         conflict_policy: cmd::ConflictPolicy::ReturnExisting as i32,
         concurrency_key: rec.concurrency_key,

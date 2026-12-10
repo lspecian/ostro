@@ -405,9 +405,11 @@ async fn api_start_journals_run_started_at_seq_zero() {
             (None, None)
         );
         if offloaded {
-            assert!(
-                blob_count(&s) >= blobs_before + 2,
-                "the input and the encoded RunStarted are blobs"
+            // rc.3 (input dedup): the encoded RunStarted is the input's only copy.
+            assert_eq!(
+                blob_count(&s),
+                blobs_before + 1,
+                "the encoded RunStarted is the one blob (no separate input blob)"
             );
         }
     }

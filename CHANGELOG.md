@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Upgrading from 1.0.0-rc.2
+- rc.3 data dirs are not compatible with earlier release candidates: start rc.3 on a fresh
+  data dir (no mixed rc.2/rc.3 clusters, no downgrade).
+
 ### Defaults
 - Payloads up to 16 MiB work out of the box: `[api] max_request_bytes`, `[limits]
   max_payload_bytes` and `[egress] max_response_bytes` default to 16 MiB (were 4 MiB), so a 5 MB
@@ -12,6 +16,15 @@
   1.6 GB resident on one node (30 MB: 2.9 GB, hence not the default; see docs/limits.md).
 
 ### Fixes
+- Storage: a run input above 256 KiB was stored twice, once as the start's input blob and
+  once inside the pre-encoded `RunStarted` event (seq 0), whose different bytes content
+  addressing could not share. The input is now stored once: a start carrying its `RunStarted`
+  writes no separate input row, and for starts without it (children, cron, continue-as-new)
+  the executor's `RunStarted` append removes the input row (blob GC reclaims its blob). Retry,
+  DLQ restart, bulk restart, rerun and the `on_failure` hook read the input from `RunStarted`.
+  Guests, replay and the history API see identical bytes. Measured (debug build, tmpfs): a
+  1 MB incompressible input grew the blob store by 1,770 KB before (input blob plus the
+  compressed RunStarted blob) and 768 KB after.
 - `hw_publishes` (`GET /v1/admin/replication`) is counted before the new high watermark becomes
   visible, so a reader that has seen an append commit no longer sees one publication fewer than
   HW advances (a counter-ordering race since 12-08, not a commit or durability delay).
