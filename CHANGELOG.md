@@ -38,6 +38,10 @@
   LLM calls ran with about 560 effects in flight and drained in 87 s (durable-bench, single
   node, 7.8 vCPU). The extra pool slots reserve address space only (about 24 TiB, not RAM);
   `[engine] node_memory_budget` still bounds memory. Set the old values to keep rc.2 sizing.
+- Helm: the server StatefulSet's startup and readiness probes check every 1 s (were 5 s) with
+  `failureThreshold` scaled (300 and 15) to keep the same budgets, so a crash-restart no longer
+  waits up to ~10 s for the next probe once Ostro is ready (~0.25 s). Tunable with
+  `server.probes.startup` and `server.probes.readiness`.
 - Memory: wasmtime's parallel compilation ran on a rayon pool with one thread per CPU, so the
   first module deploy left about 420 MiB resident on a 12-core host (each compile thread keeps
   an allocator arena). The pool now has `engine.compile_permits` threads (default 2): about

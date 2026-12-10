@@ -103,6 +103,18 @@ server:
   # -- SIGTERM starts a controlled shutdown (partition handoff, up to
   # [cluster] shutdown_handoff_timeout = 30 s); no preStop hook.
   terminationGracePeriodSeconds: 60
+  probes:
+    # -- startupProbe on /healthz. Ostro is ready well under a second after a (re)start, so a
+    # 1 s period keeps a crash-restart from waiting a probe period; periodSeconds x
+    # failureThreshold is the startup budget (300 s).
+    startup:
+      periodSeconds: 1
+      failureThreshold: 300
+    # -- readinessProbe on /readyz. periodSeconds x failureThreshold = 15 s before a pod is
+    # taken out of the Service.
+    readiness:
+      periodSeconds: 1
+      failureThreshold: 15
   service:
     type: ClusterIP
     annotations: {}

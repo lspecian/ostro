@@ -117,15 +117,15 @@ spec:
               path: /healthz
               port: client
               scheme: {{ include "ostro.clientScheme" . | upper }}
-            periodSeconds: 5
-            failureThreshold: 60
+            periodSeconds: {{ .Values.server.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.startup.failureThreshold }}
           readinessProbe:
             httpGet:
               path: /readyz
               port: client
               scheme: {{ include "ostro.clientScheme" . | upper }}
-            periodSeconds: 5
-            failureThreshold: 3
+            periodSeconds: {{ .Values.server.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.readiness.failureThreshold }}
           livenessProbe:
             httpGet:
               path: /healthz
