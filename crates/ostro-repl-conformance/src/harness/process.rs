@@ -58,7 +58,7 @@
 //! (controlled shutdown) stop on its own; [`ProcOptions::bin`] / [`ProcCluster::set_bin`]
 //! start nodes from another `ostro` binary (the previous release in `upgrade_from_prev`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::process::ExitStatusExt;
@@ -201,6 +201,20 @@ pub fn node_ip(r: u8, i: u64) -> Ipv4Addr {
     Ipv4Addr::new(127, r, r, u8::try_from(i).expect("node id <= 254"))
 }
 
+/// The address of the `k`-th joined-node slot of cluster `r`: `127.r.r.k` up to 254, then
+/// `127.r.t.x` with `t != r` (254 addresses per block). Other clusters only use `127.x.x.*`,
+/// so the overflow blocks never collide with them; a 10,000-fault campaign joins ~1,000
+/// nodes. `None` past the last block.
+pub fn join_ip(r: u8, k: u64) -> Option<Ipv4Addr> {
+    if k <= 254 {
+        return Some(Ipv4Addr::new(127, r, r, u8::try_from(k).ok()?));
+    }
+    let over = k - 255;
+    let block = u8::try_from(over / 254 + 1).ok().filter(|b| *b <= 254)?;
+    let last = u8::try_from(over % 254 + 1).ok()?;
+    Some(Ipv4Addr::new(127, r, r.wrapping_add(block), last))
+}
+
 /// Per-cluster process options.
 #[derive(Clone, Debug, Default)]
 pub struct ProcOptions {
@@ -272,6 +286,11 @@ pub struct ProcCluster {
     proxy: ChaosProxy,
     /// Phase 13: the proxy links of joined nodes (one proxy per join).
     join_proxies: Vec<ChaosProxy>,
+    /// Phase 13: the highest joined-node slot handed out (see [`join_ip`]).
+    last_join: u64,
+    /// Phase 13: nodes removed through [`P13Harness::remove`]; a later join links only to
+    /// the others (a removed node never returns), so proxy listeners stay linear in joins.
+    removed: BTreeSet<u64>,
     nodes: BTreeMap<u64, ProcNode>,
     env: Vec<(String, String)>,
     replication: Option<ReplicationSection>,
@@ -460,6 +479,8 @@ impl ProcCluster {
             pki,
             proxy,
             join_proxies: Vec::new(),
+            last_join: 0,
+            removed: BTreeSet::new(),
             nodes: BTreeMap::new(),
             env: opts.env,
             replication: opts.replication,
@@ -964,7 +985,7 @@ impl ProcCluster {
         };
         let mut links = Vec::new();
         for (m, node) in &self.nodes {
-            if *m == id {
+            if *m == id || self.removed.contains(m) {
                 continue;
             }
             links.push(Link {
@@ -1281,18 +1302,19 @@ impl P13Harness for ProcCluster {
         let seed = self.running_node(None)?;
         let api = self.client(seed);
         let token = node_token(&api).await?;
-        // The next free 127.r.r.k (k above every address in use).
+        // The next joined-node slot: above every 127.r.r.k in use and every slot handed out.
+        let r = self.r;
         let k = self
             .nodes
             .values()
+            .filter(|n| n.ip.octets()[1] == r && n.ip.octets()[2] == r)
             .map(|n| u64::from(n.ip.octets()[3]))
             .max()
             .unwrap_or(0)
+            .max(self.last_join)
             + 1;
-        if k > 254 {
-            return Err(start_err("no free 127.r.r.k address left"));
-        }
-        let ip = node_ip(self.r, k);
+        let ip = join_ip(r, k).ok_or_else(|| start_err("no free joined-node address left"))?;
+        self.last_join = k;
         drop(
             std::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(ip), CLUSTER_PORT))
                 .map_err(|e| start_err(format!("{ip}:{CLUSTER_PORT} is taken: {e}")))?,
@@ -1399,7 +1421,9 @@ impl P13Harness for ProcCluster {
 
     async fn remove(&mut self, id: u64, force: bool) -> Result<(), HarnessError> {
         let via = self.running_node(Some(id))?;
-        remove_and_wait(&self.client(via), id, force).await
+        remove_and_wait(&self.client(via), id, force).await?;
+        self.removed.insert(id);
+        Ok(())
     }
 
     async fn drain(&mut self, id: u64) -> Result<(), HarnessError> {
@@ -1450,4 +1474,27 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod join_ip_tests {
+    use super::*;
+
+    #[test]
+    fn join_slots_are_unique_and_never_in_another_clusters_range() {
+        for r in [2u8, 128, 250] {
+            let mut seen = BTreeSet::new();
+            for k in 4..=3000u64 {
+                let ip = join_ip(r, k).expect("slot");
+                let o = ip.octets();
+                assert_eq!((o[0], o[1]), (127, r), "k={k}");
+                assert!((1..=254).contains(&o[3]), "k={k}: {ip}");
+                // Same block as the static nodes only below 255; else a third octet != r.
+                assert_eq!(o[2] == r, k <= 254, "k={k}: {ip}");
+                assert!(seen.insert(ip), "k={k}: {ip} handed out twice");
+            }
+            assert_eq!(join_ip(r, 254), Some(node_ip(r, 254)));
+        }
+        assert!(join_ip(7, 255 + 254 * 254).is_none());
+    }
 }
