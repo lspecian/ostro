@@ -77,7 +77,7 @@ pub struct ApiConfig {
     /// Body limit of every other route.
     pub max_request_bytes: usize,
     /// Largest run input / signal / await-completion payload accepted before proposal
-    /// (`[limits] max_payload_bytes`, D-P11-13; enforced from 11-09). 4 MiB by default.
+    /// (`[limits] max_payload_bytes`, D-P11-13; enforced from 11-09). 16 MiB by default.
     pub max_payload_bytes: usize,
     /// When set, `GET /` answers `303 See Other` to this location instead of the shell
     /// page (D-P11-17; implemented by 11-09). `None` by default.
@@ -112,13 +112,13 @@ impl PartialEq for ApiConfig {
 impl Eq for ApiConfig {}
 
 impl Default for ApiConfig {
-    /// 64 MiB modules, 4 MiB requests (matches ostro-server's `[api]` defaults), 4 MiB
+    /// 64 MiB modules, 16 MiB requests (matches ostro-server's `[api]` defaults), 16 MiB
     /// payloads (`[limits]`), no root redirect.
     fn default() -> Self {
         ApiConfig {
             max_module_bytes: 64 * 1024 * 1024,
-            max_request_bytes: 4 * 1024 * 1024,
-            max_payload_bytes: 4 * 1024 * 1024,
+            max_request_bytes: 16 * 1024 * 1024,
+            max_payload_bytes: 16 * 1024 * 1024,
             root_redirect: None,
             authenticator: Arc::new(auth::AllowDev),
         }

@@ -759,7 +759,7 @@ fn phase6_defaults_per_profile() {
         assert!(e.allow_private.is_empty(), "{name}: deny-by-default");
         assert_eq!(e.connect_timeout, Duration::from_secs(5));
         assert_eq!(e.default_timeout, Duration::from_secs(30));
-        assert_eq!(e.max_response_bytes, 4 * 1024 * 1024);
+        assert_eq!(e.max_response_bytes, 16 * 1024 * 1024);
         assert_eq!(e.hard_max_response_bytes, 64 * 1024 * 1024);
         assert_eq!(e.max_redirects, 5);
         assert_eq!(e.rate_max_wait, Duration::from_secs(30));

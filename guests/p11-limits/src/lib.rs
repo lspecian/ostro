@@ -14,6 +14,8 @@
 //!   `bytes` bytes long; returns `bytes`.
 //! - `limits-big-result` `{"bytes": u32}`: returns a JSON string of exactly `bytes` bytes as
 //!   the run result.
+//! - `limits-big-http` `{"url": string, "pad": string}`: one `POST url` whose body is `pad`;
+//!   returns `{"request": pad.len(), "response": <response body length>}`.
 //! - `limits-leaf`: returns `"leaf"`.
 
 use ostro_sdk::prelude::*;
@@ -89,6 +91,25 @@ pub fn limits_big_result(_ctx: &Ctx, input: BytesInput) -> Result<String, Workfl
     Ok(blob(input.bytes))
 }
 
+/// `limits-big-http` input.
+#[derive(Debug, Deserialize)]
+pub struct HttpInput {
+    pub url: String,
+    pub pad: String,
+}
+
+#[workflow(name = "limits-big-http", version = 1)]
+pub fn limits_big_http(ctx: &Ctx, input: HttpInput) -> Result<serde_json::Value, WorkflowError> {
+    let request = input.pad.len();
+    let resp = ctx
+        .http()
+        .post(input.url)
+        .body(input.pad.into_bytes())
+        .send()
+        .wait()?;
+    Ok(json!({ "request": request, "response": resp.body.len() }))
+}
+
 #[workflow(name = "limits-leaf", version = 1)]
 pub fn limits_leaf(_ctx: &Ctx, _input: serde_json::Value) -> Result<String, WorkflowError> {
     Ok("leaf".to_string())
@@ -99,5 +120,6 @@ ostro_sdk::export!(
     LimitsChildrenWorkflow,
     LimitsBigOutputWorkflow,
     LimitsBigResultWorkflow,
+    LimitsBigHttpWorkflow,
     LimitsLeafWorkflow,
 );

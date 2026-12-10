@@ -49,7 +49,7 @@ fn phase11_section_defaults() {
     let c = ServerConfig::server_defaults();
     assert_eq!(c.limits.max_history_events, 50_000);
     assert_eq!(c.limits.max_children_per_run, 10_000);
-    assert_eq!(c.limits.max_payload_bytes.get(), 4 * 1024 * 1024);
+    assert_eq!(c.limits.max_payload_bytes.get(), 16 * 1024 * 1024);
     assert_eq!(c.ui.enabled, None);
     assert!(c.ui.allowed_hosts.is_empty());
     let b = &c.bulk;

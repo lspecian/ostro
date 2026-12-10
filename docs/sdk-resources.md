@@ -231,7 +231,7 @@ Guidance:
 
 Fuel counts Wasm instructions of the guest **runtime**, so an interpreted language burns
 far more per workflow line. Fresh instance, one-step `hello`, against the default
-`engine.activation_fuel` (10,000,000,000 when these were measured; 100,000,000,000 since the large-payload fix, see [limits.md](limits.md)):
+`engine.activation_fuel` (10,000,000,000 when these were measured; 100,000,000,000 from rc.2 and 200,000,000,000 from rc.3, see [limits.md](limits.md)):
 
 | | Python | QuickJS | StarlingMonkey |
 |---|---|---|---|

@@ -221,12 +221,12 @@ async fn payload_breaches_step_output_and_run_result() {
 }
 
 /// Regression (durable-bench size probe): payloads up to the documented default
-/// `max_payload_bytes` (4 MiB) complete under the default config, and a payload over it
+/// `max_payload_bytes` (16 MiB) complete under the default config, and a payload over it
 /// fails with the clear `payload_bytes` limit error, never `fuel_exhausted`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_config_carries_payloads_up_to_the_documented_maximum() {
     let max = RunLimits::default().max_payload_bytes;
-    assert_eq!(max, 4 * MIB, "docs/limits.md documents 4 MiB");
+    assert_eq!(max, 16 * MIB, "docs/limits.md documents 16 MiB");
     for bytes in [3_000_000, max] {
         for workflow in ["limits-big-output", "limits-big-result"] {
             let (outcome, _) = run_on(default_rt(), workflow, json!({"bytes": bytes})).await;

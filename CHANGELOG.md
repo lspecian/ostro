@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Defaults
+- Payloads up to 16 MiB work out of the box: `[api] max_request_bytes`, `[limits]
+  max_payload_bytes` and `[egress] max_response_bytes` default to 16 MiB (were 4 MiB), so a 5 MB
+  run input or HTTP/model response no longer fails with 413 or `response_too_large`.
+  `engine.activation_fuel` defaults to 200,000,000,000 (was 100,000,000,000) so TypeScript
+  workflows can still copy payloads of that size. Memory grows with payload size times
+  concurrency: eight concurrent runs with a 15 MB input and a 15 MB response peaked at about
+  1.6 GB resident on one node (30 MB: 2.9 GB, hence not the default; see docs/limits.md).
+
 ### Fixes
 - Idle CPU: an idle single node used about 70 millicores (24 partitions), because every
   partition's WAL group-commit worker woke every 2 ms (`max_wait_time_ms`) even with nothing

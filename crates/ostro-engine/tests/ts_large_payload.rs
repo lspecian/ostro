@@ -2,7 +2,7 @@
 //!
 //! The SDK's UTF-8 codec used per-byte JS loops, so a 3 MB payload exhausted the default
 //! activation fuel (`fuel_exhausted`). Payloads up to the documented `max_payload_bytes`
-//! (4 MiB) must complete under the default config, and one over it must fail with the clear
+//! (16 MiB) must complete under the default config, and one over it must fail with the clear
 //! `payload_bytes` limit error.
 //!
 //! The component is built with `sdks/scripts/build-guest.sh ts` (needs Node 24 and network
@@ -102,7 +102,7 @@ async fn ts_payloads_up_to_the_default_maximum_complete() {
     )
     .expect("runtime");
     let max = RunLimits::default().max_payload_bytes;
-    assert_eq!(max, 4 * 1024 * 1024);
+    assert_eq!(max, 16 * 1024 * 1024);
 
     for bytes in [3_000_000u64, max] {
         for workflow in ["big-step", "big-result", "big-both"] {
@@ -120,7 +120,7 @@ async fn ts_payloads_up_to_the_default_maximum_complete() {
     );
 
     // Over the limit: the clear limit error, never fuel_exhausted (also for a huge payload).
-    for bytes in [max + 1, 10_000_000] {
+    for bytes in [max + 1, 24_000_000] {
         for workflow in ["big-step", "big-result"] {
             let o = run(&rt, &wasm, workflow, json!({"bytes": bytes})).await;
             assert_eq!(

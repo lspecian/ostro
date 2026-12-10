@@ -233,7 +233,7 @@ pub struct ApiSection {
     pub listen: SocketAddr,
     /// Maximum deployable module size in bytes (default 64 MiB).
     pub max_module_bytes: u64,
-    /// Maximum request body for non-deploy requests in bytes (default 4 MiB).
+    /// Maximum request body for non-deploy requests in bytes (default 16 MiB).
     pub max_request_bytes: u64,
     /// `[api.tls]`: client-listener TLS (Phase 7, SEC-01; implemented by 07-06/07-10).
     pub tls: ApiTlsSection,
@@ -259,7 +259,7 @@ impl Default for ApiSection {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 7700)),
             max_module_bytes: 64 * MIB,
-            max_request_bytes: 4 * MIB,
+            max_request_bytes: 16 * MIB,
             tls: ApiTlsSection::default(),
             unkeyed_start_placement: UnkeyedStartPlacement::default(),
             strict_reads: false,
@@ -1656,7 +1656,7 @@ impl Default for EgressSection {
             allow_private: Vec::new(),
             connect_timeout: FriendlyDuration::from_secs(5),
             default_timeout: FriendlyDuration::from_secs(30),
-            max_response_bytes: ByteSize(4 * MIB),
+            max_response_bytes: ByteSize(16 * MIB),
             hard_max_response_bytes: ByteSize(64 * MIB),
             max_redirects: 5,
             rate_max_wait: FriendlyDuration::from_secs(30),
@@ -2242,7 +2242,7 @@ pub struct LimitsSection {
     pub max_history_events: u64,
     /// Child runs started by one run (default 10,000).
     pub max_children_per_run: u64,
-    /// One payload (input, output, signal, step result; default `"4MiB"`). Must not
+    /// One payload (input, output, signal, step result; default `"16MiB"`). Must not
     /// exceed `[api] max_request_bytes`.
     pub max_payload_bytes: ByteSize,
 }

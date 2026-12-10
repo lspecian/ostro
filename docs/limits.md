@@ -13,8 +13,8 @@ constant. Column 2 is an integer default, and its unit is in column 3.
 |---|---|---|---|---|---|---|
 | `max_history_events` | 50000 | events per run | `[limits] max_history_events` | engine, live appends only | run `Failed` (resumable), reason `limit_exceeded: history_events <actual> > <max>` | never enforced; terminal and failure records exempt |
 | `max_children_per_run` | 10000 | `ChildStarted` per run | `[limits] max_children_per_run` | engine, live appends only | run `Failed` (resumable), reason `limit_exceeded: children_per_run <actual> > <max>` | never enforced |
-| `max_payload_bytes` | 4194304 | bytes | `[limits] max_payload_bytes` (must be <= `[api] max_request_bytes`) | engine, live appends only (step output, run result, child input, continue-as-new input); API (11-11) | engine: run `Failed` (resumable), reason `limit_exceeded: payload_bytes <actual> > <max>`; API: 413 `payload_too_large` / gRPC `RESOURCE_EXHAUSTED`, `details{limit, max, actual}` | never enforced |
-| `max_request_bytes` | 4194304 | bytes | `[api] max_request_bytes` | API (REST body, gRPC message) | 413 `payload_too_large` / gRPC `RESOURCE_EXHAUSTED` | n/a |
+| `max_payload_bytes` | 16777216 | bytes | `[limits] max_payload_bytes` (must be <= `[api] max_request_bytes`) | engine, live appends only (step output, run result, child input, continue-as-new input); API (11-11) | engine: run `Failed` (resumable), reason `limit_exceeded: payload_bytes <actual> > <max>`; API: 413 `payload_too_large` / gRPC `RESOURCE_EXHAUSTED`, `details{limit, max, actual}` | never enforced |
+| `max_request_bytes` | 16777216 | bytes | `[api] max_request_bytes` | API (REST body, gRPC message) | 413 `payload_too_large` / gRPC `RESOURCE_EXHAUSTED` | n/a |
 | `max_module_bytes` | 67108864 | bytes | `[api] max_module_bytes` | API (module upload) | 413 `payload_too_large` / gRPC `RESOURCE_EXHAUSTED` | n/a |
 | `MAX_CONTEXT_BYTES` | 65536 | bytes | no | engine (`set-status` JSON and `random-bytes` length, live and replay) | attempt fails `protocol_violation` (`set-status json exceeds 65536 bytes`, `random-bytes len exceeds 65536`) | a recorded status replays unchanged |
 | `MAX_RUN_TAGS` | 64 | tags per run | no | API and apply (`StartRun`) | 400 `invalid_argument` | n/a (start only) |
@@ -28,7 +28,15 @@ constant. Column 2 is an integer default, and its unit is in column 3.
 
 ## Payloads and fuel
 
-A payload up to `max_payload_bytes` (4 MiB) must complete with default settings. Guest fuel
+Memory: a payload is held several times while a run starts and an effect completes (request
+body, parsed JSON, blob write, guest copy). Measured on a single node (rc.3, release build),
+eight concurrent runs that each take a 30 MB input and read a 30 MB HTTP response peaked at
+about 2.9 GB of resident memory, and eight with 15 MB each at about 1.6 GB, so the defaults
+are 16 MiB rather than larger. Raise `[api] max_request_bytes`, `[limits] max_payload_bytes`
+and `[egress] max_response_bytes` together, and size the node's memory for the concurrency
+you expect.
+
+A payload up to `max_payload_bytes` (16 MiB) must complete with default settings. Guest fuel
 (`engine.activation_fuel`) bounds guest CPU, not data volume, but a guest runtime that copies
 payload bytes in interpreted code burns fuel per byte. In the TypeScript SDK (QuickJS) the
 UTF-8 encode and decode of a payload were per-byte JS loops costing thousands of fuel per
@@ -36,9 +44,10 @@ byte, so a 3 MB result ended in `fuel_exhausted` (durable-bench size probe). The
 uses native `fromCharCode`, `decodeURIComponent` and `encodeURIComponent` fast paths: decode
 is about 8x cheaper. Encode still needs one JS copy loop (QuickJS has no native
 string-to-bytes call), about 2,000 fuel per byte. Measured with the default config: a 4 MiB
-step output plus a 4 MiB run result needs 20 to 40 billion fuel, so the default
-`activation_fuel` is 100,000,000,000 (about 10 s of guest CPU, inside the 60 s
-`activation_timeout`). A payload over `max_payload_bytes` fails with `limit_exceeded:
+step output plus a 4 MiB run result needs 20 to 40 billion fuel, so a 16 MiB payload (the
+default since rc.3) needs up to about 160 billion and the default `activation_fuel` is
+200,000,000,000 (about 20 s of guest CPU, inside the 60 s `activation_timeout`; it was
+100,000,000,000 up to rc.2). A payload over `max_payload_bytes` fails with `limit_exceeded:
 payload_bytes`, not `fuel_exhausted`, up to tens of MiB of guest output.
 
 ## How a run past a limit behaves

@@ -148,7 +148,7 @@ pub struct EngineConfig {
     pub epoch_tick: Duration,
     /// `engine.activation_timeout`: wall-clock limit per activation (default 60 s).
     pub activation_timeout: Duration,
-    /// `engine.activation_fuel`: fuel per activation (default 100,000,000,000).
+    /// `engine.activation_fuel`: fuel per activation (default 200,000,000,000).
     ///
     /// Fuel counts Wasm instructions of the guest *runtime*, not of the workflow source:
     /// an interpreted language burns far more per line. S9 (docs/spikes/S9-polyglot.md,
@@ -161,9 +161,10 @@ pub struct EngineConfig {
     /// (QuickJS) SDK has no native byte/string transcoder, so every encoded payload byte
     /// costs roughly 2,000 fuel in an interpreter loop (see `docs/limits.md`, "Payloads and
     /// fuel"). Measured on the SDK after its native fast paths: one 4 MiB step output plus a
-    /// 4 MiB run result (the `max_payload_bytes` default) needs 20 to 40 billion fuel, so
-    /// the default is 100 billion. A runaway loop is still stopped: 100 billion fuel is
-    /// about 10 s of guest CPU, inside the 60 s `activation_timeout`.
+    /// 4 MiB run result needs 20 to 40 billion fuel, so the `max_payload_bytes` default of
+    /// 16 MiB (rc.3; 4 times as many bytes) needs up to about 160 billion, hence the default
+    /// of 200 billion (about 20 s of guest CPU, still inside the 60 s `activation_timeout`).
+    /// A runaway loop is still stopped.
     pub activation_fuel: u64,
     /// `engine.parallel_compilation`: compile functions in parallel (default true).
     pub parallel_compilation: bool,
@@ -190,7 +191,7 @@ impl Default for EngineConfig {
             max_table_elements: 20_000,
             epoch_tick: Duration::from_millis(10),
             activation_timeout: Duration::from_secs(60),
-            activation_fuel: 100_000_000_000,
+            activation_fuel: 200_000_000_000,
             parallel_compilation: true,
             compile_permits: 2,
             hot_wait: Duration::from_secs(2),

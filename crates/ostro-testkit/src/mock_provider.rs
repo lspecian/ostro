@@ -91,7 +91,11 @@ impl MockProvider {
             .expect("bind mock provider");
         let addr = listener.local_addr().expect("local addr");
         let inner = Arc::new(Inner::default());
-        let app = Router::new().fallback(handle).with_state(inner.clone());
+        // No request body cap (axum's default is 2 MiB): the large-payload tests POST ~30 MB.
+        let app = Router::new()
+            .fallback(handle)
+            .layer(axum::extract::DefaultBodyLimit::disable())
+            .with_state(inner.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });

@@ -176,7 +176,7 @@ safe:
   destination's `timeout`, else `[egress] default_timeout` (30 s). The connect timeout is
   `[egress] connect_timeout` (5 s).
 - The response body is read as a stream with a hard byte cap: the destination's
-  `max_response_bytes`, else `[egress] max_response_bytes` (4 MiB), always clamped to
+  `max_response_bytes`, else `[egress] max_response_bytes` (16 MiB), always clamped to
   `hard_max_response_bytes` (64 MiB). Over the cap → `non-retryable{response_too_large}`.
 - Outcomes over 256 KiB are journaled as blob refs, so a large response does not bloat the
   partition log (it is still stored).
@@ -608,7 +608,7 @@ Notes:
 | `[egress] allow_private` | `[]` | CIDRs exempt from the private-range block; see [security-egress.md](security-egress.md) |
 | `[egress] connect_timeout` | `"5s"` | |
 | `[egress] default_timeout` | `"30s"` | per attempt |
-| `[egress] max_response_bytes` | `"4MiB"` | hard max `hard_max_response_bytes`, 64 MiB |
+| `[egress] max_response_bytes` | `"16MiB"` | hard max `hard_max_response_bytes`, 64 MiB |
 | `[egress] max_redirects` | `5` | |
 | `[egress] rate_max_wait` | `"30s"` | |
 | `[egress] idempotency_window` | `"24h"` | |

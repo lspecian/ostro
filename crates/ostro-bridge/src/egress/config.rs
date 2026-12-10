@@ -31,7 +31,7 @@ pub struct EgressConfig {
     /// Per-attempt request timeout when the effect sets none (default 30 s).
     #[serde(deserialize_with = "de_duration")]
     pub default_timeout: Duration,
-    /// Response body cap when the effect or target sets none (default 4 MiB).
+    /// Response body cap when the effect or target sets none (default 16 MiB).
     #[serde(deserialize_with = "de_bytes")]
     pub max_response_bytes: u64,
     /// Upper bound for any per-effect or per-target body cap (default 64 MiB).
@@ -56,7 +56,7 @@ impl Default for EgressConfig {
             allow_private: Vec::new(),
             connect_timeout: Duration::from_secs(5),
             default_timeout: Duration::from_secs(30),
-            max_response_bytes: 4 * MIB,
+            max_response_bytes: 16 * MIB,
             hard_max_response_bytes: 64 * MIB,
             max_redirects: 5,
             rate_max_wait: Duration::from_secs(30),
@@ -174,7 +174,7 @@ mod tests {
         );
         assert_eq!(c.connect_timeout, Duration::from_secs(5));
         assert_eq!(c.default_timeout, Duration::from_secs(30));
-        assert_eq!(c.max_response_bytes, 4 * MIB);
+        assert_eq!(c.max_response_bytes, 16 * MIB);
         assert_eq!(c.hard_max_response_bytes, 64 * MIB);
         assert_eq!(c.max_redirects, 5);
         assert_eq!(c.rate_max_wait, Duration::from_secs(30));
@@ -252,7 +252,7 @@ mod tests {
         };
         assert!(c.validate().is_err());
         let d = EgressConfig::default();
-        assert_eq!(d.response_cap(None), 4 * MIB);
+        assert_eq!(d.response_cap(None), 16 * MIB);
         assert_eq!(d.response_cap(Some(1)), 1);
         assert_eq!(d.response_cap(Some(u64::MAX)), 64 * MIB);
         assert_eq!(parse_bytes("512 KiB").unwrap(), 512 * 1024);

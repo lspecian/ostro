@@ -60,7 +60,7 @@ pub struct RunLimits {
     /// Maximum child runs started by one run (default 10,000).
     pub max_children_per_run: u64,
     /// Maximum size of one payload (input, output, signal, step result) in bytes
-    /// (default 4 MiB).
+    /// (default 16 MiB).
     pub max_payload_bytes: u64,
 }
 
@@ -69,7 +69,7 @@ impl Default for RunLimits {
         Self {
             max_history_events: 50_000,
             max_children_per_run: 10_000,
-            max_payload_bytes: 4 * 1024 * 1024,
+            max_payload_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -287,7 +287,7 @@ mod tests {
         let l = RunLimits::default();
         assert_eq!(l.max_history_events, 50_000);
         assert_eq!(l.max_children_per_run, 10_000);
-        assert_eq!(l.max_payload_bytes, 4 * 1024 * 1024);
+        assert_eq!(l.max_payload_bytes, 16 * 1024 * 1024);
         assert_eq!(crate::config::EngineConfig::default().run_limits, l);
     }
 }

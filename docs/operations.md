@@ -240,7 +240,7 @@ limits are set in `[limits]`:
 [limits]
 max_history_events = 50000
 max_children_per_run = 10000
-max_payload_bytes = "4MiB"     # must not exceed [api] max_request_bytes
+max_payload_bytes = "16MiB"    # must not exceed [api] max_request_bytes
 ```
 
 - A payload over `max_payload_bytes` at the API (start input, signal, token completion) is
