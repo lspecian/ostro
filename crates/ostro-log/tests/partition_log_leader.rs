@@ -94,6 +94,26 @@ async fn rf1_append_commits_with_one_publication_per_hw_advance() {
     node.shutdown().await;
 }
 
+/// rc.3: a committed append's HW publication is already counted when `wait_committed`
+/// returns (the counter used to rise after the watch, so a reader right after the commit
+/// could see one publication fewer than HW advances).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hw_publication_is_counted_when_the_commit_is_observed() {
+    let tmp = ostro_testkit::fs::tempdir();
+    let (node, log) = open(tmp.path(), Offset::ZERO).await;
+    log.become_leader(Epoch(1), ReplicaSet::solo(ME)).unwrap();
+    for i in 0..200u64 {
+        let r = log.append(Epoch(1), cmds("c", 1)).await.unwrap();
+        timeout(T, log.wait_committed(r.last))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(hw(&log), Offset(i + 1));
+        assert_eq!(log.hw_publishes(), i + 1, "append {i}");
+    }
+    node.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hw_at_open_is_the_applied_offset_and_leading_raises_it() {
     let tmp = ostro_testkit::fs::tempdir();
@@ -353,8 +373,14 @@ async fn isr_hint_fires_for_a_caught_up_follower_outside_the_isr() {
     assert_eq!(log.copy_cost_bytes(1024), Some(0));
     log.become_leader(Epoch(1), rf3(&[ME], 1, 1)).unwrap();
     let mut hint = log.isr_hint_watch();
-    log.append(Epoch(1), cmds("a", 10)).await.unwrap();
+    let r = log.append(Epoch(1), cmds("a", 10)).await.unwrap();
     wait_durable(&log, Offset(10)).await;
+    // The durable watch moves before the HW is published (same callback, HW second), so
+    // wait for the commit itself; the HW must then be exactly the durable end.
+    timeout(T, log.wait_committed(r.last))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(hw(&log), Offset(10));
     let cost = log.copy_cost_bytes(1024).unwrap();
     assert!(cost > 0, "appended bytes are counted");

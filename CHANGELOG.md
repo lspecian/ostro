@@ -12,6 +12,9 @@
   1.6 GB resident on one node (30 MB: 2.9 GB, hence not the default; see docs/limits.md).
 
 ### Fixes
+- `hw_publishes` (`GET /v1/admin/replication`) is counted before the new high watermark becomes
+  visible, so a reader that has seen an append commit no longer sees one publication fewer than
+  HW advances (a counter-ordering race since 12-08, not a commit or durability delay).
 - Placement light moves count the payload blob bytes a partition's records reference (payloads over
   256 KiB), so a small log pointing at large blobs no longer bypasses `max_concurrent_moves`. A
   partition recovered from disk with records has unmeasured blobs and keeps the budget.

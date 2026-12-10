@@ -259,8 +259,12 @@ impl ReplicaCore {
     }
 
     fn publish(&self, hw: Offset) {
-        self.hw_vector.publish_hw(self.pid, hw);
+        // Count before the watch sees `hw`: whoever observes the new HW (a committed
+        // append, an admin reader after its ack) also observes its publication. The watch's
+        // lock orders the two, so `Relaxed` suffices. Counting after left a window in which
+        // `wait_committed` had returned but `hw_publishes` still lagged by one.
         self.hw_publishes.fetch_add(1, Ordering::Relaxed);
+        self.hw_vector.publish_hw(self.pid, hw);
         self.timer.on_hw(hw);
     }
 
