@@ -16,6 +16,22 @@
   1.6 GB resident on one node (30 MB: 2.9 GB, hence not the default; see docs/limits.md).
 
 ### Fixes
+- Memory after load: resident memory grew by about 35 KiB per run executed since boot and did
+  not come back (rc.2: 454 → 824 MiB RSS over 10k agent runs, still 766 MiB a minute later).
+  Not a leak: profiling (dhat) found only bounded state (fjall memtables up to `[storage]
+  write_buffer_bytes`, the 2 MiB-per-partition WAL tail cache) plus two retention bugs.
+  (1) mimalloc madvised its arenas `MADV_HUGEPAGE`, so on THP=`madvise` hosts (Ubuntu, Debian,
+  WSL2) its pages were backed by 2 MiB huge pages: about 3.6 MiB RSS per partition at idle and
+  freed memory that stayed resident. The binary now builds mimalloc with `no_thp` and disables
+  THP for its process at start-up (`PR_SET_THP_DISABLE`, also covering THP=`always`). (2) fjall
+  keeps the version before a flush (which still references the flushed memtable) until its next
+  version GC, so a quiet partition kept its last memtables resident indefinitely. A partition
+  that applied nothing for 10 s now seals its memtables and, once flushed, rewrites
+  `checkpointed_offset` and rotates the meta memtable so fjall collects them (no logical state or
+  storage format change). Measured with the agent bench (5 LLM + 2 tool calls per run, 24
+  partitions, release build): idle after deploy 454 → ~110 MiB; after 10k runs 824 → 511 MiB;
+  a minute later 766 → 256 MiB. Idle empty node: 62 MiB + 3.9 MiB per partition → 39 MiB
+  + 0.6 MiB per partition (24 partitions: 155 → 54 MiB).
 - Storage: a run input above 256 KiB was stored twice, once as the start's input blob and
   once inside the pre-encoded `RunStarted` event (seq 0), whose different bytes content
   addressing could not share. The input is now stored once: a start carrying its `RunStarted`

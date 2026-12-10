@@ -9,7 +9,14 @@
 //!    with `applied_offset`, the rolling hash and the cursor (fjall buffered journal flush);
 //! 4. publishes `applied`, resolves acks (only now, after the commit) and fans out actions;
 //! 5. checkpoints (`checkpointed_offset` + `persist(SyncAll)`) every `checkpoint_every` or
-//!    `checkpoint_batches` chunks, on demand and on graceful shutdown.
+//!    `checkpoint_batches` chunks, on demand and on graceful shutdown;
+//! 6. once the partition has been idle (nothing applied, everything checkpointed) for
+//!    `idle_release_after`, releases its memtables in two steps (rc.3): seal every non-empty
+//!    memtable (fjall flushes them in the background), then, once the flushes finished,
+//!    let fjall collect the superseded versions that still reference them
+//!    ([`PartitionStore::finish_memtable_release`]). Without it the memtables a burst
+//!    filled stayed resident while the partition was quiet, which looked like heap growing
+//!    with every run executed since boot.
 //!
 //! Any read, apply, commit or persist error, a log health failure, or a panic makes the
 //! machine `Failed` exactly once: `acks.fail_all`, then the thread exits. There is no retry;
@@ -50,6 +57,45 @@ pub struct MachineConfig {
     pub checkpoint_every: Duration,
     /// Checkpoint after this many committed chunks. Default 256.
     pub checkpoint_batches: u32,
+    /// Release the partition's memtables (flush them to tables and free their memory) once
+    /// nothing was applied for this long and the write buffer holds at least
+    /// [`IDLE_RELEASE_MIN_BYTES`]. Once per idle period; `None` disables. Default 10 s.
+    /// Never changes logical state (the digest covers table contents, not their layout).
+    pub idle_release_after: Option<Duration>,
+}
+
+/// Smallest write buffer the idle release seals: a trickle of commands below this is
+/// left in memory (bounds the number of tiny tables an intermittent load can flush).
+pub const IDLE_RELEASE_MIN_BYTES: u64 = 256 << 10;
+
+/// Process-wide allocator trim run on the apply thread after an idle release (see
+/// [`set_idle_trim`]).
+static IDLE_TRIM: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Install the allocator trim the apply thread runs once its idle memtable release finished
+/// (first call wins). The memtable entries were allocated on the apply thread and freed by
+/// fjall's flush worker; allocators with thread-local heaps (the `ostro` binary's mimalloc)
+/// only reclaim such cross-thread frees when the owning thread allocates again or collects,
+/// and an idle apply thread does neither. The binary installs `mi_collect`.
+pub fn set_idle_trim(trim: fn()) {
+    let _ = IDLE_TRIM.set(trim);
+}
+
+/// Poll interval of the idle release's second step (waiting for the flushes).
+const IDLE_RELEASE_POLL: Duration = Duration::from_secs(1);
+
+/// Polls of the second step before the idle release gives up for this idle period.
+const IDLE_RELEASE_MAX_POLLS: u32 = 60;
+
+/// Progress of the idle memtable release within the current idle period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleRelease {
+    /// Waiting for `idle_release_after` without commits.
+    Armed,
+    /// Memtables sealed at `at`; waiting for fjall's flushes (`polls` so far).
+    Flushing { at: Instant, polls: u32 },
+    /// Done (or not needed) until the next commit.
+    Done,
 }
 
 impl Default for MachineConfig {
@@ -59,6 +105,7 @@ impl Default for MachineConfig {
             max_chunk_bytes: 1 << 20,
             checkpoint_every: Duration::from_millis(100),
             checkpoint_batches: 256,
+            idle_release_after: Some(Duration::from_secs(10)),
         }
     }
 }
@@ -155,6 +202,8 @@ impl MachineHandle {
             log_health,
             batches_since: 0,
             last_ckpt: now,
+            last_apply: now,
+            idle: IdleRelease::Armed,
             durable: start,
             shutdown: None,
             m_batches: metrics::counter!("ostro_apply_batches_total", "partition" => label.clone()),
@@ -346,6 +395,10 @@ struct Machine<L: ReplicatedLog> {
     log_health: watch::Receiver<LogHealth>,
     batches_since: u32,
     last_ckpt: Instant,
+    /// When the last chunk was committed (start of the current idle period).
+    last_apply: Instant,
+    /// The idle memtable release of the current idle period.
+    idle: IdleRelease,
     durable: Offset,
     /// `(drain target HW, reply)` once a shutdown was requested.
     shutdown: Option<(Offset, Option<Reply>)>,
@@ -403,6 +456,7 @@ impl<L: ReplicatedLog> Machine<L> {
 
             self.mark_healthy();
             self.maybe_checkpoint()?;
+            self.maybe_release_idle()?;
 
             match self.wait(wait_rt) {
                 Wake::Hw | Wake::LogHealth | Wake::Timer => {}
@@ -470,11 +524,13 @@ impl<L: ReplicatedLog> Machine<L> {
     /// the server runtime, so the deadline timer cannot panic during a runtime shutdown.
     fn wait(&mut self, wait_rt: &tokio::runtime::Runtime) -> Wake {
         let dirty = self.cur.next > self.durable;
-        let deadline = tokio::time::Instant::from_std(if dirty {
-            self.last_ckpt + self.cfg.checkpoint_every
-        } else {
+        let idle = self.idle_release_due();
+        let timed = dirty || idle.is_some();
+        let deadline = tokio::time::Instant::from_std(match (dirty, idle) {
+            (true, _) => self.last_ckpt + self.cfg.checkpoint_every,
+            (false, Some(at)) => at,
             // Disabled branch; the value is never awaited.
-            self.last_ckpt + Duration::from_secs(86_400)
+            (false, None) => self.last_ckpt + Duration::from_secs(86_400),
         });
         let hw_rx = &mut self.hw_rx;
         let ctl_rx = &mut self.ctl_rx;
@@ -484,7 +540,7 @@ impl<L: ReplicatedLog> Machine<L> {
                 r = hw_rx.changed() => if r.is_ok() { Wake::Hw } else { Wake::HwClosed },
                 c = ctl_rx.recv() => Wake::Ctl(c),
                 _ = log_health.changed() => Wake::LogHealth,
-                _ = tokio::time::sleep_until(deadline), if dirty => Wake::Timer,
+                _ = tokio::time::sleep_until(deadline), if timed => Wake::Timer,
             }
         })
     }
@@ -543,6 +599,10 @@ impl<L: ReplicatedLog> Machine<L> {
             let _ = self.actions_tx.send(Arc::new(actions));
         }
         self.batches_since = self.batches_since.saturating_add(1);
+        #[allow(clippy::disallowed_methods)] // idle-release cadence only (never logical state)
+        let now = Instant::now(); // clock-exempt: idle-release cadence, not a replicated timestamp
+        self.last_apply = now;
+        self.idle = IdleRelease::Armed;
         self.m_batches.increment(1);
         self.m_cmds.increment(outcomes.len() as u64);
         self.m_batch_secs.record(t0.elapsed().as_secs_f64());
@@ -573,6 +633,69 @@ impl<L: ReplicatedLog> Machine<L> {
         {
             self.checkpoint()?;
         }
+        Ok(())
+    }
+
+    /// When the next idle-release step is due (`None`: disabled, done, or there is
+    /// unpersisted state, which the checkpoint timer handles first).
+    fn idle_release_due(&self) -> Option<Instant> {
+        let after = self.cfg.idle_release_after?;
+        if self.cur.next > self.durable || self.shutdown.is_some() {
+            return None;
+        }
+        match self.idle {
+            IdleRelease::Armed => Some(self.last_apply + after),
+            IdleRelease::Flushing { at, .. } => Some(at + IDLE_RELEASE_POLL),
+            IdleRelease::Done => None,
+        }
+    }
+
+    /// Release the memtables once the partition went idle (see
+    /// [`MachineConfig::idle_release_after`]): seal them, then finish the release once
+    /// fjall flushed them. Wall-clock driven like the checkpoint cadence; it only moves
+    /// memtable contents to tables (and rewrites `checkpointed_offset` with its current
+    /// value), never logical state.
+    fn maybe_release_idle(&mut self) -> Result<(), String> {
+        let Some(due) = self.idle_release_due() else {
+            return Ok(());
+        };
+        #[allow(clippy::disallowed_methods)] // idle-release cadence only (see above)
+        let now = Instant::now(); // clock-exempt: idle-release cadence, not a replicated timestamp
+        if now < due {
+            return Ok(());
+        }
+        let err = |e| format!("idle memtable release failed: {e}");
+        self.idle = match self.idle {
+            IdleRelease::Armed => {
+                if self
+                    .store
+                    .release_memtables(IDLE_RELEASE_MIN_BYTES)
+                    .map_err(err)?
+                {
+                    IdleRelease::Flushing { at: now, polls: 0 }
+                } else {
+                    IdleRelease::Done
+                }
+            }
+            IdleRelease::Flushing { polls, .. } => {
+                let finished = self
+                    .store
+                    .finish_memtable_release(self.durable)
+                    .map_err(err)?;
+                if finished && let Some(trim) = IDLE_TRIM.get() {
+                    trim();
+                }
+                if finished || polls + 1 >= IDLE_RELEASE_MAX_POLLS {
+                    IdleRelease::Done
+                } else {
+                    IdleRelease::Flushing {
+                        at: now,
+                        polls: polls + 1,
+                    }
+                }
+            }
+            IdleRelease::Done => IdleRelease::Done,
+        };
         Ok(())
     }
 

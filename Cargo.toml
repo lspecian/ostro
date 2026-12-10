@@ -24,7 +24,13 @@ tonic = { version = "0.14.9", default-features = false, features = ["codegen", "
 tonic-prost = "0.14.9"
 prost = "0.14.6"
 axum = { version = "0.8.9", features = ["http2", "json", "macros"] }
-mimalloc = "0.1.52"
+# `no_thp` (rc.3): mimalloc otherwise madvises its 1 GiB arenas MADV_HUGEPAGE, so on hosts with
+# THP in `madvise` mode (Ubuntu, Debian, WSL2) every touched 64 KiB mimalloc page faulted in
+# a 2 MiB huge page: ~3.6 MiB RSS per partition at idle and RSS that never came back after
+# load. `main` also disables THP for the process (`PR_SET_THP_DISABLE`) for `always` hosts.
+mimalloc = { version = "0.1.52", features = ["no_thp"] }
+# rc.3: `mi_collect` (the `extended` API) for the apply threads' idle trim (`ostro` main).
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 clap = { version = "4.6.8", features = ["derive", "env"] }
 tempfile = "3"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

@@ -29,6 +29,11 @@ failpoints = ["dep:fail", "fail/failpoints", "ostro-server/failpoints", "ostro-b
 
 [dependencies]
 mimalloc.workspace = true
+# rc.3: `prctl(PR_SET_THP_DISABLE)` at start-up and the apply threads' idle `mi_collect`
+# (see `main`)
+libc.workspace = true
+libmimalloc-sys.workspace = true
+ostro-partition = { path = "../ostro-partition" }
 clap.workspace = true
 tokio.workspace = true
 serde_json.workspace = true

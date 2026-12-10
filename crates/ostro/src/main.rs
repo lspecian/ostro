@@ -142,7 +142,31 @@ const FAILPOINTS_INFO: &str = " failpoints=on";
 #[cfg(not(feature = "failpoints"))]
 const FAILPOINTS_INFO: &str = "";
 
+/// Disable transparent huge pages for this process (rc.3). With THP, mimalloc's arena pages
+/// are backed by 2 MiB huge pages: each partition's threads cost ~3.6 MiB RSS at idle and
+/// memory freed after a burst stayed resident. The `no_thp` mimalloc feature stops mimalloc
+/// asking for huge pages (`madvise` hosts); this covers hosts with THP set to `always`.
+/// Inherited by child processes. Errors (old kernels) are ignored: THP only costs memory.
+fn disable_thp() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: `prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0)` takes no pointers and only sets a flag
+    // on this process's memory descriptor.
+    unsafe {
+        let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+/// The apply threads' allocator trim after an idle memtable release
+/// (`ostro_partition::machine::set_idle_trim`): collect this thread's mimalloc heap, which
+/// reclaims the memtable blocks fjall's flush worker freed from another thread.
+fn mimalloc_collect() {
+    // SAFETY: `mi_collect` only walks and trims the calling thread's mimalloc heap.
+    unsafe { libmimalloc_sys::mi_collect(false) }
+}
+
 fn main() -> ExitCode {
+    disable_thp();
+    ostro_partition::machine::set_idle_trim(mimalloc_collect);
     // Plan 05-18: a `--features failpoints` build reads the FAILPOINTS env var
     // (`name=action;...`, e.g. `executor::before_append=return(enospc)`) and keeps the
     // scenario for the whole process. Without the feature no failpoint code is compiled.

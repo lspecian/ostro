@@ -325,6 +325,51 @@ impl PartitionStore {
         Ok(sealed)
     }
 
+    /// Seal every non-empty active memtable when fjall's write buffer holds at least `min`
+    /// bytes; fjall flushes them in the background and frees their memory. Called by the
+    /// apply thread once a partition has gone idle (`MachineConfig::idle_release_after`):
+    /// without it, memtables filled by a burst stay resident (up to the write-buffer budget)
+    /// for as long as the partition stays quiet. Returns whether anything was sealed.
+    pub fn release_memtables(&self, min: u64) -> Result<bool, StoreError> {
+        if self.db.write_buffer_size() < min {
+            return Ok(false);
+        }
+        let mut sealed = false;
+        for ks in self.ks.iter().chain(std::iter::once(&self.index.ks)) {
+            sealed |= ks.rotate_memtable()?;
+        }
+        Ok(sealed)
+    }
+
+    /// Second step of the idle release, after [`release_memtables`](Self::release_memtables)
+    /// sealed something: once fjall finished flushing (`Ok(false)` until then), rewrite
+    /// `checkpointed_offset` with its current value `applied` and seal the meta memtable.
+    /// That rotation makes fjall collect superseded versions on every keyspace with a fresh
+    /// MVCC watermark. A flush keeps the newest version below the watermark it started
+    /// with, and that version still references the memtable it just flushed, so without
+    /// another rotation the flushed memtables stay resident until the next write burst.
+    pub fn finish_memtable_release(&self, applied: Offset) -> Result<bool, StoreError> {
+        if self.db.outstanding_flushes() > 0 {
+            return Ok(false);
+        }
+        self.checkpoint(applied)?;
+        self.ks(Table::Meta).rotate_memtable()?;
+        Ok(true)
+    }
+
+    /// Memtable bytes still referenced by any keyspace's version history (active, sealed and
+    /// superseded versions), in bytes. Unlike [`write_buffer_size`](Self::write_buffer_size),
+    /// which drops as soon as a flush finishes, this counts flushed memtables that an old
+    /// version still pins (diagnostics and tests).
+    pub fn resident_memtable_bytes(&self) -> u64 {
+        use fjall::AbstractTree as _;
+        self.ks
+            .iter()
+            .chain(std::iter::once(&self.index.ks))
+            .map(|ks| ks.tree.version_memtable_size_sum())
+            .sum()
+    }
+
     /// fjall's current write buffer size (all memtables of this database), in bytes.
     pub fn write_buffer_size(&self) -> u64 {
         self.db.write_buffer_size()

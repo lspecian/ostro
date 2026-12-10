@@ -40,6 +40,16 @@ worker thread, so memory and open files grow linearly with `P`. 24 costs half ag
 did; 48 (also evenly divisible) would cost three times as much, which is why the default stops
 at 24. The default suits a single node and clusters of up to eight nodes.
 
+**Resident memory after load.** Under load the state stores fill their memtables up to
+`[storage] write_buffer_bytes` (256 MiB per node) and the WAL keeps a 2 MiB tail cache per
+partition. Once a partition has applied nothing for 10 seconds, its memtables are flushed and
+freed, so a node that ran a burst returns to about its idle size plus the block cache and WAL
+tail caches; it does not grow with the number of runs executed since boot. Idle, an empty
+single node with 24 partitions is about 55 MiB resident (about 0.6 MiB per partition). The
+`ostro` binary disables transparent huge pages for its own process: with THP the allocator's
+pages were backed by 2 MiB huge pages, which cost about 3.6 MiB per partition at idle and kept
+freed memory resident (1.0.0-rc.2 and earlier).
+
 ## Executor slots (`[executor]`)
 
 The embedded executor runs activations under two node-wide limits:
