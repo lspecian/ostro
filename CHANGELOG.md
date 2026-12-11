@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.3 (release candidate, pre-release)
 
 ### Upgrading from 1.0.0-rc.2
 - rc.3 data dirs are not compatible with earlier release candidates: start rc.3 on a fresh

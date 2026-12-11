@@ -11,7 +11,7 @@ expression: pretty
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "1.0.0-rc.2"
+    "version": "1.0.0-rc.3"
   },
   "paths": {
     "/": {

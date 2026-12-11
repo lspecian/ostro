@@ -1,6 +1,6 @@
 # Ostro Helm chart
 
-Ostro `1.0.0-rc.2` on Kubernetes (>= 1.29): a static 3-voter server StatefulSet, a remote
+Ostro `1.0.0-rc.3` on Kubernetes (>= 1.29): a static 3-voter server StatefulSet, a remote
 worker pool, optional KEDA 2.21 scaling and five NetworkPolicies (Phase 14, D-P14-26,
 DIST-02).
 
@@ -41,7 +41,7 @@ name. The CA's CN must be `ostro cluster <clusterId>`.
 
 ```sh
 # Production: create the Secrets first (see "Secrets"), then
-helm install ostro oci://<registry>/charts/ostro --version 1.0.0-rc.2 \
+helm install ostro oci://<registry>/charts/ostro --version 1.0.0-rc.3 \
   --namespace ostro --create-namespace -f my-values.yaml
 ```
 
@@ -210,7 +210,7 @@ renewal, so for production prefer `mode: files` with cert-manager.
 ## Live test
 
 Run against a microk8s cluster (Kubernetes 1.32, hostpath storage class), image
-`ghcr.io/lspecian/ostro:1.0.0-rc.2`, from a local checkout of this chart:
+`ghcr.io/lspecian/ostro:1.0.0-rc.3`, from a local checkout of this chart:
 
 - `replicas: 1` and `replicas: 3` installs: pods Ready, `GET /v1/cluster/status` lists three
   active voters; the Service is reachable over TLS with `curl --cacert` (and the `ostro` CLI
