@@ -769,20 +769,20 @@ async fn payload_cap_and_system_tags_answer_uniform_details() {
 }
 
 #[tokio::test]
-async fn default_payload_cap_is_four_mib() {
+async fn default_payload_cap_is_sixteen_mib() {
     let s = Server::start(
         true,
         ApiConfig {
-            max_request_bytes: 8 * 1024 * 1024,
+            max_request_bytes: 32 * 1024 * 1024,
             ..ApiConfig::default()
         },
     )
     .await;
     let (st, v) = s
-        .start_run(json!({ "input": "z".repeat(4 * 1024 * 1024) }))
+        .start_run(json!({ "input": "z".repeat(16 * 1024 * 1024) }))
         .await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
-    assert_eq!(details(&v)["max"], 4 * 1024 * 1024);
+    assert_eq!(details(&v)["max"], 16 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------------------------
