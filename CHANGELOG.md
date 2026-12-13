@@ -12,6 +12,12 @@
   the pods used about half their CPU (rc.3 HA drain 132 s vs 63 s single node). Local 3-node
   repro (3 CPUs and 2 async workers per node, like a 2.6-CPU pod): drain 76.5 s -> 51.2 s,
   peak ready queue 2,600 -> 37 per node, effects in flight 300 -> 680 per node.
+  Because of this, runs in status `running` (and leased activations, such as
+  `ostro_tenant_running` and queue concurrency) can briefly exceed `[executor] slots` by the
+  runs whose terminal commit is still pending. The new gauge `ostro_executor_slots_busy` shows
+  the slots in use. `ostro_executor_slot_yields_total` now has a `reason` label (`park`,
+  `exit`), and `ostro_executor_slots_yielded` also counts finished runs waiting for their
+  terminal commit.
 - Async worker threads under a fractional CPU limit: the server and `ostro worker` round the
   cgroup CPU quota up, not down (a 2.6-CPU pod runs 3 worker threads, was 2; the kernel still
   caps it at 2.6 CPUs). Guest code, replication and the API share these threads, so a 2.6-CPU

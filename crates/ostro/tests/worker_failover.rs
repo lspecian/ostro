@@ -26,10 +26,13 @@
 //! - Where a run executed comes from the leader's info line
 //!   `remote activate run=<id> attempt=<n> worker=<id>` (07-12): a run without such a
 //!   line ran embedded.
-//! - Embedded occupancy is sampled as `running` runs of the queue (`GET /v1/runs`) minus
-//!   `running_on_workers` (`GET /v1/queues/{q}/demand`); there is no embedded-running
-//!   gauge, and `cpu-burn`'s `started_ms` is the logical (journaled) time, not the start
-//!   of execution.
+//! - Embedded occupancy is sampled as the executor slots in use
+//!   (`ostro_executor_slots_busy`, `GET /metrics`), next to `running_on_workers`
+//!   (`GET /v1/queues/{q}/demand`). Not `running` runs minus the worker ones: a finishing
+//!   run gives its slot back before its terminal commit, so for one commit round trip it
+//!   still shows `running` while the next run holds its slot (a `(3, 2)` sample on CI
+//!   with 2 slots). `cpu-burn`'s `started_ms` is the logical (journaled) time, not the
+//!   start of execution.
 //! - Spill triggers are deterministic (07-13 hand-off): the slots signal with small
 //!   embedded slots (the CPU, memory and lag triggers disabled), except `oscillation`,
 //!   which needs the only sustained signal (CPU) and calibrates its threshold from the
@@ -233,23 +236,17 @@ fn slots_spill(slots_pct: u8, cooldown_ms: u64) -> Value {
     })
 }
 
-/// Runs of `queue` in status `running` (`GET /v1/runs?queue=..&status=running`).
-async fn running_runs(api: &P7Api, queue: &str) -> u64 {
-    let (st, v) = api
-        .get(&format!("/v1/runs?queue={queue}&status=running&limit=1000"))
-        .await;
-    assert!(st.is_success(), "list runs: {v}");
-    v["runs"].as_array().map_or(0, |a| a.len() as u64)
+/// Executor slots in use on the server (`ostro_executor_slots_busy`).
+async fn slots_busy(api: &P7Api) -> u64 {
+    metric_sum(&metrics_text(api).await, "ostro_executor_slots_busy", &[]) as u64
 }
 
-/// One `(embedded running, running on workers)` sample of `queue`, or `None` when no
+/// One `(embedded slots in use, running on workers)` sample of `queue`, or `None` when no
 /// consistent pair was read.
 ///
-/// The two sources are separate requests, so a worker run that finishes (or starts)
-/// between them skews the difference: `running` 4 read before a worker run ended and
-/// `running_on_workers` 1 read after it gave a phantom "3 embedded" on CI. The pair is
-/// therefore read as worker / running / worker / running and kept only when both reads
-/// of each agree (nothing moved in between); up to 5 tries.
+/// The two sources are separate requests, so a run that finishes (or starts) between them
+/// skews the pair. The pair is therefore read as worker / slots / worker / slots and kept
+/// only when both reads of each agree (nothing moved in between); up to 5 tries.
 async fn occupancy(api: &P7Api, queue: &str) -> Option<(u64, u64)> {
     let on_workers = || async move {
         api.demand(queue).await["running_on_workers"]
@@ -258,11 +255,11 @@ async fn occupancy(api: &P7Api, queue: &str) -> Option<(u64, u64)> {
     };
     for _ in 0..5 {
         let w1 = on_workers().await;
-        let r1 = running_runs(api, queue).await;
+        let e1 = slots_busy(api).await;
         let w2 = on_workers().await;
-        let r2 = running_runs(api, queue).await;
-        if w1 == w2 && r1 == r2 {
-            return Some((r1.saturating_sub(w1), w1));
+        let e2 = slots_busy(api).await;
+        if w1 == w2 && e1 == e2 {
+            return Some((e1, w1));
         }
     }
     None
@@ -560,7 +557,7 @@ async fn sustained_overload() {
     let mut open: BTreeSet<String> = BTreeSet::new();
     let mut entered_at: Option<Instant> = None;
     let mut samples = 0usize;
-    // (embedded running, running on workers) while Spilling.
+    // (embedded slots in use, running on workers) while Spilling.
     let mut occ: Vec<(u64, u64)> = Vec::new();
     loop {
         let done: Vec<String> = {
@@ -649,7 +646,10 @@ async fn sustained_overload() {
     assert!(remote.len() < ids.len(), "nothing ran embedded");
     assert!(acts.iter().all(|a| a.worker == "over-w1"));
     let emb_max = occ.iter().map(|o| o.0).max().unwrap_or(0);
-    assert!(emb_max <= 2, "more embedded runs than slots: {occ:?}");
+    assert!(
+        emb_max <= 2,
+        "more embedded slots in use than slots: {occ:?}"
+    );
     let busy: Vec<&(u64, u64)> = occ.iter().filter(|o| o.1 > 0).collect();
     assert!(
         !busy.is_empty(),
@@ -666,7 +666,7 @@ async fn sustained_overload() {
         "worker_failover::sustained_overload: {} runs over {samples} samples, held \
          Spilling {held:?} (3 x cooldown {cooldown:?}) with transitions 1, exit \
          {exit_after:?} after the drain -> 2; worker runs {}, embedded runs {}; embedded \
-         running == 2 in {full}/{} samples with worker work (max {emb_max}); total {:?}",
+         slots in use == 2 in {full}/{} samples with worker work (max {emb_max}); total {:?}",
         ids.len(),
         remote.len(),
         ids.len() - remote.len(),

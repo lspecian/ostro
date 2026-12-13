@@ -245,7 +245,7 @@ impl HostState {
         // (HA drain fix 2026-12). An eviction below leaves it given back: the next
         // activation of the lease resumes it first.
         let yielded_at = tokio::time::Instant::now();
-        let yielded = self.yield_slot(&hot);
+        let yielded = self.yield_slot(&hot, "park");
         // Intents must be committed before parking so the leader can schedule them.
         let r = match self.flush().await.map_err(flush_trap) {
             Ok(()) => {
@@ -333,15 +333,16 @@ impl HostState {
         let Some(hot) = &self.hot else {
             return false;
         };
-        self.yield_slot(hot)
+        self.yield_slot(hot, "exit")
     }
 
     /// Give the executor slot back for a hot park, when one is wired and the yield is
     /// safe: the node memory budget is not over and the pool can still admit
     /// [`ExecSlot::reserve`](crate::exec_slot::ExecSlot::reserve) more instances of this
     /// activation's weight (so a slot holder never waits for an instance a yielded
-    /// activation keeps). Returns whether it was given back.
-    fn yield_slot(&self, hot: &HotWait) -> bool {
+    /// activation keeps). Returns whether it was given back; `reason` (`park` | `exit`)
+    /// labels `ostro_executor_slot_yields_total`.
+    fn yield_slot(&self, hot: &HotWait, reason: &'static str) -> bool {
         let Some(slot) = &self.exec_slot else {
             return false;
         };
@@ -359,7 +360,7 @@ impl HostState {
         }
         let yielded = slot.park();
         if yielded {
-            metrics::counter!("ostro_executor_slot_yields_total").increment(1);
+            metrics::counter!("ostro_executor_slot_yields_total", "reason" => reason).increment(1);
         }
         yielded
     }

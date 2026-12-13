@@ -132,9 +132,10 @@ in mind.
 Remote workers (`ostro worker --slots`) are unchanged: a worker's slot is held for the whole
 activation, parked time included.
 
-Metrics: `ostro_executor_slots_yielded` (parked activations without a slot),
-`ostro_executor_slot_yields_total`, `ostro_executor_slot_wait_seconds` (time to take a slot
-back), next to `ostro_queue_ready`, `ostro_parked_instances` and `ostro_effect_inflight`
+Metrics: `ostro_executor_slots_busy` (slots in use), `ostro_executor_slots_yielded` (leased
+activations without a slot: parked, or finished and waiting for the terminal commit),
+`ostro_executor_slot_yields_total{reason}` (`park` or `exit`),
+`ostro_executor_slot_wait_seconds` (time to take a slot back), next to `ostro_queue_ready`, `ostro_parked_instances` and `ostro_effect_inflight`
 ([metrics.md](metrics.md)).
 
 ## Memory per workflow language

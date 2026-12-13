@@ -7,11 +7,17 @@
 //! | state | holds | meaning |
 //! |---|---|---|
 //! | `Held` | one `[executor] slots` permit | the lease may run guest code |
-//! | `Parked` | one `[executor] max_parked` permit | the activation is parked hot (or was evicted from a park) and gave its slot back |
+//! | `Parked` | one `[executor] max_parked` permit | the activation is parked hot (or was evicted from a park), or its guest code finished and only the terminal commit is left, and it gave its slot back |
 //! | `Closed` | nothing | the lease is gone (released, revoked, expired) |
 //!
 //! So the node's leased embedded activations are at most `slots + max_parked`, and at most
 //! `slots` of them run guest code at once.
+//!
+//! Gauges: [`BUSY_GAUGE`] counts the cells in `Held` (the slots in use) and
+//! [`PARKED_GAUGE`] the cells in `Parked`. A lease (a run in status `running`, a tenant's
+//! `ostro_tenant_running`, a queue's concurrency) is not a slot: a finishing run gives its
+//! slot back before its terminal commit, so the next run can hold that slot while the
+//! finished one still shows `running` for one commit round trip.
 //!
 //! - [`SlotCell::park`] (`Held -> Parked`): only when a parked permit is free right now
 //!   (`try_acquire`); the slot permit is returned and the placement's `changed()` bumped,
@@ -36,8 +42,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-/// Gauge: activations parked hot without an executor slot.
+/// Gauge: leased activations without an executor slot (parked hot, or finished and
+/// waiting for the terminal commit).
 pub const PARKED_GAUGE: &str = "ostro_executor_slots_yielded";
+
+/// Gauge: executor slots held by leases (at most `[executor] slots`).
+pub const BUSY_GAUGE: &str = "ostro_executor_slots_busy";
 
 /// The permits are held for their `Drop` (returning them is the point).
 #[allow(dead_code)]
@@ -81,6 +91,7 @@ impl SlotCell {
         reserve: u32,
         changed: Arc<watch::Sender<u64>>,
     ) -> Self {
+        metrics::gauge!(BUSY_GAUGE).increment(1.0);
         Self {
             state: Mutex::new(State::Held(permit)),
             slots,
@@ -113,6 +124,7 @@ impl SlotCell {
         };
         // Return the slot, then wake the dispatchers (they must find it free).
         drop(released);
+        metrics::gauge!(BUSY_GAUGE).decrement(1.0);
         bump(&self.changed);
         metrics::gauge!(PARKED_GAUGE).increment(1.0);
         true
@@ -138,6 +150,7 @@ impl SlotCell {
         let was_parked = matches!(old, State::Parked(_));
         drop(old);
         if was_parked {
+            metrics::gauge!(BUSY_GAUGE).increment(1.0);
             metrics::gauge!(PARKED_GAUGE).decrement(1.0);
         } else {
             bump(&self.changed);
@@ -147,11 +160,23 @@ impl SlotCell {
     /// Return whatever the cell holds (the lease is gone).
     pub fn close(&self) {
         let old = std::mem::replace(&mut *self.lock(), State::Closed);
-        if matches!(old, State::Parked(_)) {
-            metrics::gauge!(PARKED_GAUGE).decrement(1.0);
+        match old {
+            State::Held(_) => metrics::gauge!(BUSY_GAUGE).decrement(1.0),
+            State::Parked(_) => metrics::gauge!(PARKED_GAUGE).decrement(1.0),
+            State::Closed => {}
         }
         drop(old);
         bump(&self.changed);
+    }
+}
+
+impl Drop for SlotCell {
+    fn drop(&mut self) {
+        // The reservation closes the cell; a cell dropped without that still settles its
+        // gauges and permits.
+        if !matches!(&*self.lock(), State::Closed) {
+            self.close();
+        }
     }
 }
 

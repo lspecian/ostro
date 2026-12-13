@@ -123,7 +123,7 @@ async fn effect_bound_runs_do_not_hold_slots() {
         took < Duration::from_millis(MS * 5 / 2),
         "{N} effect-bound runs on 4 slots took {took:?} (expected about one effect latency)"
     );
-    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await >= 1.0);
+    assert!(metric(&s, "ostro_executor_slot_yields_total", "reason=\"park\"").await >= 1.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -148,7 +148,7 @@ async fn yield_and_reactivation_send_the_effect_once() {
     let w = start_get(&s, format!("{}/echo", mock.base_url())).await;
     completed(&s, &w).await;
     let external0 = metric(&s, "ostro_activation_evictions_total", "external").await;
-    let yields0 = metric(&s, "ostro_executor_slot_yields_total", "").await;
+    let yields0 = metric(&s, "ostro_executor_slot_yields_total", "reason=\"park\"").await;
 
     let slow = start_get(&s, format!("{}/slow?ms=6000", mock.base_url())).await;
     // Wait until the slow request is in flight (its activation parked).
@@ -166,7 +166,7 @@ async fn yield_and_reactivation_send_the_effect_once() {
         quick_done < Duration::from_millis(3_500),
         "the quick run waited for the slow run's slot ({quick_done:?})"
     );
-    assert!(metric(&s, "ostro_executor_slot_yields_total", "").await > yields0);
+    assert!(metric(&s, "ostro_executor_slot_yields_total", "reason=\"park\"").await > yields0);
 
     // Mid-effect: pause (revokes the lease, evicts the parked activation), then resume
     // (re-activation: the replay re-issues the effect while it is still in flight).
