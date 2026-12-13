@@ -35,6 +35,7 @@
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ostro_log::ReplicatedLog;
@@ -345,6 +346,16 @@ impl SnapshotService {
 
     /// Take a snapshot now. `Ok(None)` when nothing was applied since the newest snapshot.
     pub async fn take(&self) -> Result<Option<SnapshotTaken>, SnapshotError> {
+        self.take_cancellable(None).await
+    }
+
+    /// [`take`](Self::take) for a stopping ticker: `Ok(None)` without starting once
+    /// `stop.stopping` is set (it may have waited for another partition's snapshot), and the
+    /// export fails (its temporary file removed) once `stop.cancel` is set.
+    async fn take_cancellable(
+        &self,
+        stop: Option<Arc<StopFlags>>,
+    ) -> Result<Option<SnapshotTaken>, SnapshotError> {
         let mut st = self.state.lock().await;
         let _permit = self
             .shared
@@ -352,6 +363,12 @@ impl SnapshotService {
             .acquire()
             .await
             .map_err(|_| SnapshotError::Malformed("snapshot semaphore closed".into()))?;
+        if stop
+            .as_ref()
+            .is_some_and(|s| s.stopping.load(Ordering::Relaxed))
+        {
+            return Ok(None);
+        }
         #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
         let started = std::time::Instant::now(); // clock-exempt: metric duration only
         let created_at_ms = self.clock.now_ms();
@@ -360,7 +377,7 @@ impl SnapshotService {
         let newest = st.last_offset;
         let have_newest = !st.retained.is_empty();
         let written = tokio::task::spawn_blocking(move || {
-            write_snapshot(&store, &dir, created_at_ms, newest, have_newest)
+            write_snapshot(&store, &dir, created_at_ms, newest, have_newest, stop)
         })
         .await
         .map_err(|e| SnapshotError::Io(io::Error::other(format!("snapshot task: {e}"))))??;
@@ -457,7 +474,7 @@ impl SnapshotService {
     }
 
     /// One cadence decision; takes a snapshot when due.
-    async fn tick(&self, ctx: &LeaderCtx) -> Result<(), SnapshotError> {
+    async fn tick(&self, ctx: &LeaderCtx, stop: Arc<StopFlags>) -> Result<(), SnapshotError> {
         let applied = *ctx.handle.machine().applied().borrow();
         let (last, last_at) = {
             let st = self.state.lock().await;
@@ -476,7 +493,7 @@ impl SnapshotService {
             || self.estimate_bytes(last, applied, log.log_start(), log.log_end())
                 >= self.cfg.bytes_threshold;
         if due {
-            self.take().await?;
+            self.take_cancellable(Some(stop)).await?;
         }
         Ok(())
     }
@@ -489,14 +506,32 @@ fn remove_if_exists(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes `w` through and hashes it.
+/// Stop signals of one snapshot of a stopping ticker (see [`spawn`]).
+#[derive(Debug, Default)]
+struct StopFlags {
+    /// The ticker is stopping: do not start a snapshot.
+    stopping: AtomicBool,
+    /// The grace is over: abandon the snapshot in progress.
+    cancel: AtomicBool,
+}
+
+fn cancelled(stop: Option<&Arc<StopFlags>>) -> bool {
+    stop.is_some_and(|s| s.cancel.load(Ordering::Relaxed))
+}
+
+/// Writes `w` through and hashes it; fails every write once `stop.cancel` is set.
 struct HashWriter<W> {
     w: W,
     h: Sha256,
+    stop: Option<Arc<StopFlags>>,
 }
 
 impl<W: Write> Write for HashWriter<W> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if cancelled(self.stop.as_ref()) {
+            // Not `Interrupted`: `write_all` would retry that.
+            return Err(io::Error::other(SNAPSHOT_CANCELLED));
+        }
         let n = self.w.write(b)?;
         self.h.update(&b[..n]);
         Ok(n)
@@ -522,6 +557,7 @@ fn write_snapshot(
     created_at_ms: u64,
     newest: Offset,
     have_newest: bool,
+    stop: Option<Arc<StopFlags>>,
 ) -> Result<Option<(SnapshotInfo, [u8; 32], PathBuf)>, SnapshotError> {
     std::fs::create_dir_all(dir)?;
     let hint = store.read_meta().map_or(0, |m| m.applied.0);
@@ -530,6 +566,7 @@ fn write_snapshot(
     let mut w = HashWriter {
         w: io::BufWriter::with_capacity(1 << 20, file),
         h: Sha256::new(),
+        stop: stop.clone(),
     };
     let r = store.export_snapshot(&mut w, created_at_ms);
     let info = match r {
@@ -540,7 +577,7 @@ fn write_snapshot(
             return Err(e);
         }
     };
-    let HashWriter { w, h } = w;
+    let HashWriter { w, h, .. } = w;
     let file = w
         .into_inner()
         .map_err(|e| SnapshotError::Io(e.into_error()))?;
@@ -550,6 +587,12 @@ fn write_snapshot(
         drop(file);
         std::fs::remove_file(&tmp)?;
         return Ok(None);
+    }
+    // The fsync of a large snapshot is slow under I/O load: skip it when cancelled.
+    if cancelled(stop.as_ref()) {
+        drop(file);
+        std::fs::remove_file(&tmp)?;
+        return Err(SnapshotError::Io(io::Error::other(SNAPSHOT_CANCELLED)));
     }
     file.sync_all()?;
     drop(file);
@@ -582,6 +625,13 @@ fn write_snapshot(
     Ok(Some((info, sha256, fin)))
 }
 
+/// How long a stopping snapshot service lets a snapshot in progress finish before it
+/// cancels it (the temporary file is removed; the floor stays where it was).
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// The I/O error message of a cancelled export.
+const SNAPSHOT_CANCELLED: &str = "snapshot cancelled (shutting down)";
+
 /// Start the snapshot ticker of `ctx.partition` (only called when `svc.config().enabled`).
 /// Runs until `ctx.shutdown` turns true; stops on an I/O error (logged; the floor stays where
 /// it was, so trimming stays safe).
@@ -598,7 +648,32 @@ pub fn spawn(ctx: LeaderCtx, svc: Arc<SnapshotService>) -> tokio::task::JoinHand
             if *shutdown.borrow() {
                 break;
             }
-            if let Err(e) = svc.tick(&ctx).await {
+            // A stop (node shutdown, install quiesce) during a snapshot gives it
+            // SHUTDOWN_GRACE to finish, then cancels it: a large one under I/O load took
+            // minutes, and the shutdown waited for all of it.
+            let stop = Arc::new(StopFlags::default());
+            let tick = svc.tick(&ctx, Arc::clone(&stop));
+            tokio::pin!(tick);
+            let r = tokio::select! {
+                r = &mut tick => r,
+                () = async { let _ = shutdown.wait_for(|v| *v).await; } => {
+                    stop.stopping.store(true, Ordering::Relaxed);
+                    match tokio::time::timeout(SHUTDOWN_GRACE, &mut tick).await {
+                        Ok(r) => r,
+                        Err(_) => {
+                            stop.cancel.store(true, Ordering::Relaxed);
+                            let r = tick.await;
+                            if r.is_err() {
+                                info!(partition = p, grace_ms = u64::try_from(SHUTDOWN_GRACE.as_millis()).unwrap_or(u64::MAX),
+                                    "snapshot in progress cancelled: stopping");
+                                break;
+                            }
+                            r
+                        }
+                    }
+                }
+            };
+            if let Err(e) = r {
                 if ctx.handle.machine().check_healthy().is_err() {
                     warn!(partition = p, error = %e, "snapshot failed; partition failing, snapshot service stops");
                     return;
@@ -613,6 +688,32 @@ pub fn spawn(ctx: LeaderCtx, svc: Arc<SnapshotService>) -> tokio::task::JoinHand
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cancelled export fails and leaves nothing in the snapshot directory; an
+    /// uncancelled one still writes its snapshot.
+    #[test]
+    fn cancelled_export_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let count = PartitionCount::new(1).unwrap();
+        let (store, _) = PartitionStore::open(
+            tmp.path(),
+            PartitionId(0),
+            count,
+            &crate::store::StoreConfig::default(),
+        )
+        .unwrap();
+        let dir = tmp.path().join("snapshots");
+        let stop = Arc::new(StopFlags::default());
+        stop.cancel.store(true, Ordering::Relaxed);
+        let r = write_snapshot(&store, &dir, 0, Offset(0), false, Some(stop));
+        assert!(r.is_err(), "a cancelled export succeeded");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(left.is_empty(), "a cancelled export left {left:?}");
+
+        let stop = Arc::new(StopFlags::default());
+        let r = write_snapshot(&store, &dir, 0, Offset(0), false, Some(stop)).unwrap();
+        assert!(r.is_some(), "the uncancelled export wrote nothing");
+    }
 
     #[test]
     fn names_round_trip() {

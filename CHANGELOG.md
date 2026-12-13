@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixes
+- Graceful shutdown (SIGTERM) no longer grows with state size: the partitions of a node now
+  drain, checkpoint and close their state stores concurrently (one after the other, a node
+  with ~5 GB of state under load spent 20-50 s here, the sum of the partitions' drain, final
+  checkpoint and store close, which waits for a flush or compaction already running); a
+  partition stops draining its apply backlog after 10 s (the rest is replayed from the log at
+  the next open); and a local snapshot in progress gets 5 s to finish before it is cancelled,
+  while one still queued behind another partition's is not started (one took minutes under I/O
+  load and the shutdown waited for it). A state store close slower than 1 s is logged with its
+  duration.
+
 ### Testing
 - Crash campaigns (`cluster_campaign`, `cluster_campaign_p13`): the per-batch "acknowledged ⇒
   on disk on `min_insync` nodes" check no longer re-checks every ack since the start after each

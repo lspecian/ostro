@@ -54,5 +54,10 @@ required-features = ["failpoints"]
 name = "dispatcher_failpoints"
 required-features = ["failpoints"]
 
+# state::commit / state::persist delays: bounded shutdown drain, concurrent node shutdown
+[[test]]
+name = "shutdown_bounds"
+required-features = ["failpoints"]
+
 [lints]
 workspace = true

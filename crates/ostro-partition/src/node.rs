@@ -910,7 +910,7 @@ impl Node {
     }
 
     /// Stop role drivers and services, shut every machine down gracefully (final
-    /// checkpoint), then flush and seal the WAL. Per-partition shutdown errors are logged (the
+    /// checkpoint, all partitions concurrently), then flush and seal the WAL. Per-partition shutdown errors are logged (the
     /// WAL holds everything acknowledged; the next open replays from the state's
     /// `applied_offset`).
     pub async fn shutdown(self) -> Result<(), NodeError> {
@@ -927,16 +927,23 @@ impl Node {
             let _ = d.await;
         }
         router.clear();
-        for cell in cells {
-            if let Some(run) = cell.take_running() {
-                let p = cell.p;
-                let machine = run.handle.machine().clone();
-                drop(run);
+        // Every partition at once: each drains its own backlog, takes its final checkpoint
+        // and closes its own state store (which waits for a flush or compaction already
+        // running on that store's fjall workers). One after the other, a node with several
+        // large partitions spent the sum of those waits (tens of seconds under load).
+        let stops = cells.iter().filter_map(|cell| {
+            let run = cell.take_running()?;
+            let p = cell.p;
+            let machine = run.handle.machine().clone();
+            drop(run);
+            Some(async move {
                 if let Err(e) = machine.shutdown().await {
                     warn!(partition = p.0, error = %e, "partition shutdown");
                 }
-            }
-        }
+            })
+        });
+        futures_util::future::join_all(stops).await;
+        drop(cells);
         log.shutdown().await;
         Ok(())
     }

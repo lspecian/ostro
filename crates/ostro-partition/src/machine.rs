@@ -39,7 +39,7 @@ use metrics::{Counter, Histogram};
 use ostro_log::{LogHealth, ReplicatedLog};
 use ostro_types::Offset;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tracing::{error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::acks::PendingAcks;
 use crate::apply::{Action, Cursor, apply_chunk};
@@ -62,6 +62,12 @@ pub struct MachineConfig {
     /// [`IDLE_RELEASE_MIN_BYTES`]. Once per idle period; `None` disables. Default 10 s.
     /// Never changes logical state (the digest covers table contents, not their layout).
     pub idle_release_after: Option<Duration>,
+    /// Longest a graceful shutdown keeps applying the backlog up to the HW it found
+    /// (a follower that fell behind can have a large one). Past it the machine checkpoints
+    /// what it applied and stops; the rest stays in the log and is replayed at the next
+    /// open, and the submits still waiting fail with "partition shut down" (as do the ones
+    /// above the HW). Default 10 s.
+    pub shutdown_drain_limit: Duration,
 }
 
 /// Smallest write buffer the idle release seals: a trickle of commands below this is
@@ -80,6 +86,12 @@ static IDLE_TRIM: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 pub fn set_idle_trim(trim: fn()) {
     let _ = IDLE_TRIM.set(trim);
 }
+
+/// A shutdown drain backlog at least this large (offsets) is logged.
+const DRAIN_LOG_BACKLOG: u64 = 1_024;
+
+/// A state store close at least this slow is logged at info (debug otherwise).
+const SLOW_CLOSE_LOG_MS: u64 = 1_000;
 
 /// Poll interval of the idle release's second step (waiting for the flushes).
 const IDLE_RELEASE_POLL: Duration = Duration::from_secs(1);
@@ -106,6 +118,7 @@ impl Default for MachineConfig {
             checkpoint_every: Duration::from_millis(100),
             checkpoint_batches: 256,
             idle_release_after: Some(Duration::from_secs(10)),
+            shutdown_drain_limit: Duration::from_secs(10),
         }
     }
 }
@@ -206,6 +219,7 @@ impl MachineHandle {
             idle: IdleRelease::Armed,
             durable: start,
             shutdown: None,
+            drain_deadline: None,
             m_batches: metrics::counter!("ostro_apply_batches_total", "partition" => label.clone()),
             m_cmds: metrics::counter!("ostro_apply_commands_total", "partition" => label.clone()),
             m_batch_secs: metrics::histogram!("ostro_apply_batch_seconds", "partition" => label.clone()),
@@ -402,6 +416,8 @@ struct Machine<L: ReplicatedLog> {
     durable: Offset,
     /// `(drain target HW, reply)` once a shutdown was requested.
     shutdown: Option<(Offset, Option<Reply>)>,
+    /// When the shutdown drain stops waiting for the backlog (set with `shutdown`).
+    drain_deadline: Option<Instant>,
     m_batches: Counter,
     m_cmds: Counter,
     m_batch_secs: Histogram,
@@ -415,6 +431,21 @@ impl<L: ReplicatedLog> Machine<L> {
         match self.run_inner(wait_rt) {
             Ok(()) => info!(partition = pid, applied = %self.cur.next, "apply machine stopped"),
             Err(reason) => self.fail(&reason),
+        }
+        // Closing the state store (the last reference is normally this one) waits for
+        // fjall's background workers: a flush or compaction already running finishes first.
+        // Logged so a slow shutdown shows which phase it spent its time in.
+        #[allow(clippy::disallowed_methods)] // shutdown phase timing only
+        let t0 = Instant::now(); // clock-exempt: shutdown phase timing (log only)
+        drop(self);
+        let close_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if close_ms >= SLOW_CLOSE_LOG_MS {
+            info!(
+                partition = pid,
+                close_ms, "partition state store closed (waited for background flush/compaction)"
+            );
+        } else {
+            debug!(partition = pid, close_ms, "partition state store closed");
         }
     }
 
@@ -441,10 +472,22 @@ impl<L: ReplicatedLog> Machine<L> {
             }
             self.check_log_health()?;
 
-            if let Some((target, _)) = &self.shutdown
-                && self.cur.next >= *target
-            {
-                return self.finish();
+            if let Some((target, _)) = &self.shutdown {
+                if self.cur.next >= *target {
+                    return self.finish();
+                }
+                #[allow(clippy::disallowed_methods)] // shutdown bound only (never logical state)
+                let now = Instant::now(); // clock-exempt: shutdown drain bound
+                if self.drain_deadline.is_some_and(|d| now >= d) {
+                    warn!(
+                        partition = self.cur.partition.0,
+                        applied = %self.cur.next,
+                        target = %target,
+                        limit_ms = u64::try_from(self.cfg.shutdown_drain_limit.as_millis()).unwrap_or(u64::MAX),
+                        "shutdown drain limit reached: stopping below the HW (the rest is replayed at the next open)"
+                    );
+                    return self.finish();
+                }
             }
 
             let hw = *self.hw_rx.borrow_and_update();
@@ -479,7 +522,7 @@ impl<L: ReplicatedLog> Machine<L> {
             },
             Some(Ctl::Shutdown(tx)) => {
                 if self.shutdown.is_none() {
-                    self.shutdown = Some((*self.hw_rx.borrow(), Some(tx)));
+                    self.begin_shutdown(Some(tx));
                 } else {
                     let _ = tx.send(Err(PartitionError::Failed("already shutting down".into())));
                 }
@@ -487,11 +530,29 @@ impl<L: ReplicatedLog> Machine<L> {
             // Every handle dropped: graceful stop without a reply.
             None => {
                 if self.shutdown.is_none() {
-                    self.shutdown = Some((*self.hw_rx.borrow(), None));
+                    self.begin_shutdown(None);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Record the drain target (the current HW) and the drain deadline.
+    fn begin_shutdown(&mut self, reply: Option<Reply>) {
+        let target = *self.hw_rx.borrow();
+        if target.0.saturating_sub(self.cur.next.0) >= DRAIN_LOG_BACKLOG {
+            info!(
+                partition = self.cur.partition.0,
+                applied = %self.cur.next,
+                target = %target,
+                backlog = target.0.saturating_sub(self.cur.next.0),
+                "apply machine draining its backlog before shutdown"
+            );
+        }
+        #[allow(clippy::disallowed_methods)] // shutdown bound only (never logical state)
+        let now = Instant::now(); // clock-exempt: shutdown drain bound
+        self.drain_deadline = Some(now + self.cfg.shutdown_drain_limit);
+        self.shutdown = Some((target, reply));
     }
 
     fn finish(&mut self) -> Result<(), String> {
@@ -525,13 +586,16 @@ impl<L: ReplicatedLog> Machine<L> {
     fn wait(&mut self, wait_rt: &tokio::runtime::Runtime) -> Wake {
         let dirty = self.cur.next > self.durable;
         let idle = self.idle_release_due();
-        let timed = dirty || idle.is_some();
-        let deadline = tokio::time::Instant::from_std(match (dirty, idle) {
+        let timed = dirty || idle.is_some() || self.drain_deadline.is_some();
+        let due = match (dirty, idle) {
             (true, _) => self.last_ckpt + self.cfg.checkpoint_every,
             (false, Some(at)) => at,
             // Disabled branch; the value is never awaited.
             (false, None) => self.last_ckpt + Duration::from_secs(86_400),
-        });
+        };
+        // A shutdown drain waiting below its target wakes at the drain deadline.
+        let due = self.drain_deadline.map_or(due, |d| due.min(d));
+        let deadline = tokio::time::Instant::from_std(due);
         let hw_rx = &mut self.hw_rx;
         let ctl_rx = &mut self.ctl_rx;
         let log_health = &mut self.log_health;
