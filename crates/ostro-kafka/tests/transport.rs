@@ -386,8 +386,12 @@ async fn failed_connects_are_spaced_by_the_backoff() {
     let t2 = tokio::time::Instant::now();
     assert!(broker.conn().await.is_err());
     let t3 = tokio::time::Instant::now();
-    assert!(t2 - t1 >= Duration::from_millis(50), "{:?}", t2 - t1);
-    assert!(t3 - t2 >= Duration::from_millis(100), "{:?}", t3 - t2);
+    // The backoff runs from the failure instant inside `conn()` (between t0 and t1), so
+    // the floors hold from t0: the 2nd attempt starts >= 50 ms after the 1st failure, the
+    // 3rd >= 100 ms after the 2nd failure (itself >= 50 ms after t0). Measured from t1 or
+    // t2 they could fall short by the time `conn()` took after the failure.
+    assert!(t2 - t0 >= Duration::from_millis(50), "{:?}", t2 - t0);
+    assert!(t3 - t0 >= Duration::from_millis(150), "{:?}", t3 - t0);
     assert!(
         t1 - t0 < Duration::from_millis(50),
         "the first attempt does not wait"
