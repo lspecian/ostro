@@ -12,6 +12,7 @@ use ostro_types::{PartitionCount, PartitionId};
 use serde_json::json;
 
 const RUN_T: Duration = Duration::from_secs(60);
+const READY_T: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rf1_workload_is_acked_and_survives_restart() {
@@ -100,7 +101,14 @@ async fn three_nodes_start_kill_restart_and_release_locks() {
     assert!(!c.client(2).ready().await, "a killed node does not answer");
     assert!(c.net().faults().link_cut(1, 2), "kill isolates first");
     c.restart(2).await.expect("restart");
-    assert!(c.client(2).ready().await, "restarted node answers");
+    // Not a single probe: right after the restart `/readyz` may answer 503 for a moment.
+    // A partition node 2 led before the kill can be reset by a snapshot install from its
+    // new leader (the cell is quiesced, ~25 ms), and `/readyz` needs every slot running.
+    let t = std::time::Instant::now(); // clock-exempt: test deadline
+    while !c.client(2).ready().await {
+        assert!(t.elapsed() < READY_T, "restarted node answers");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(!c.net().faults().link_cut(1, 2), "restart heals");
 
     let root = c.stop_keeping_dirs().await;
