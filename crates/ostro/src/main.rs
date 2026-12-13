@@ -479,11 +479,12 @@ fn run_server(
     started: Instant,
     watch: Option<ostro_cli::watch::WatchOptions>,
 ) -> ExitCode {
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("ostro")
-        .build()
-    {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    // A fractional CPU quota rounds up, not down (HA drain fix 2026-12).
+    if let Some(n) = ostro_server::config::runtime_worker_threads() {
+        builder.worker_threads(n);
+    }
+    let rt = match builder.enable_all().thread_name("ostro").build() {
         Ok(rt) => rt,
         Err(e) => return fail(format!("cannot start the async runtime: {e}")),
     };

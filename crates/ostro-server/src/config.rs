@@ -406,6 +406,91 @@ pub fn available_memory_bytes() -> Option<u64> {
     limits.into_iter().filter(|&b| b > 0).min()
 }
 
+/// CPU quota of this process in cores: the smallest `quota / period` of the cgroup v2
+/// `cpu.max` files from the process's own cgroup up to the mount root, else the cgroup v1
+/// `cpu.cfs_quota_us / cpu.cfs_period_us`. `None` when unlimited or unreadable.
+pub fn cgroup_cpu_quota() -> Option<f64> {
+    fn ratio(limit: &str, period: &str) -> Option<f64> {
+        let (l, p) = (
+            limit.trim().parse::<f64>().ok()?,
+            period.trim().parse::<f64>().ok()?,
+        );
+        (l > 0.0 && p > 0.0).then_some(l / p)
+    }
+    let mut quotas = Vec::new();
+    if let Ok(cg) = std::fs::read_to_string("/proc/self/cgroup") {
+        for line in cg.lines() {
+            if let Some(path) = line.strip_prefix("0::") {
+                let mut dir = std::path::PathBuf::from(format!(
+                    "/sys/fs/cgroup{}",
+                    path.trim_end_matches('/')
+                ));
+                loop {
+                    if let Ok(s) = std::fs::read_to_string(dir.join("cpu.max")) {
+                        let mut it = s.split_whitespace();
+                        if let (Some(l), Some(p)) = (it.next(), it.next()) {
+                            quotas.extend(ratio(l, p)); // "max" = unlimited
+                        }
+                    }
+                    if dir.as_os_str() == "/sys/fs/cgroup" || !dir.pop() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if quotas.is_empty() {
+        let read = |f: &str| std::fs::read_to_string(format!("/sys/fs/cgroup/cpu/{f}")).ok();
+        if let (Some(q), Some(p)) = (read("cpu.cfs_quota_us"), read("cpu.cfs_period_us")) {
+            quotas.extend(ratio(&q, &p)); // -1 = unlimited
+        }
+    }
+    quotas.into_iter().reduce(f64::min)
+}
+
+/// Async worker threads of a server or worker runtime: `None` (tokio's default) unless a
+/// fractional cgroup CPU quota is set and `TOKIO_WORKER_THREADS` is not. Tokio's default
+/// (`std::thread::available_parallelism`) rounds the quota **down**: a 2.6 CPU pod ran 2
+/// workers, and as Wasm activations, replication and the API share them, it used about
+/// 1.3 of its 2.6 cores during a 10,000-agent release (HA drain fix 2026-12). The quota is
+/// rounded **up** instead (CFS still caps the process at its quota), at most one thread per
+/// CPU the process may run on.
+pub fn runtime_worker_threads() -> Option<usize> {
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_some() {
+        return None;
+    }
+    let quota = cgroup_cpu_quota()?;
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let allowed = allowed_cpus().unwrap_or(usize::MAX);
+    worker_threads_for(quota, cpus, allowed)
+}
+
+/// [`runtime_worker_threads`] from its inputs: `ceil(quota)` (at least 1, at most
+/// `allowed`) when that is above `default` (tokio's own count), else `None`.
+fn worker_threads_for(quota: f64, default: usize, allowed: usize) -> Option<usize> {
+    // Saturating float-to-int cast; quota is positive and finite here.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let up = (quota.ceil() as usize).clamp(1, allowed.max(1));
+    (up > default).then_some(up)
+}
+
+/// CPUs this process may run on (`Cpus_allowed_list` of `/proc/self/status`).
+fn allowed_cpus() -> Option<usize> {
+    let st = std::fs::read_to_string("/proc/self/status").ok()?;
+    let list = st
+        .lines()
+        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))?
+        .trim();
+    let mut n = 0usize;
+    for part in list.split(',').filter(|p| !p.is_empty()) {
+        n += match part.split_once('-') {
+            Some((a, b)) => b.parse::<usize>().ok()?.checked_sub(a.parse().ok()?)? + 1,
+            None => 1,
+        };
+    }
+    (n > 0).then_some(n)
+}
+
 /// `[engine] class` values (plan 09-07); an unknown value is a config error listing these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -3112,5 +3197,32 @@ mod dev_section_tests {
             Some(ostro_api::domain::DevTimeMode::Auto)
         );
         assert_eq!(TimeSkipping::Off.mode(), None);
+    }
+}
+
+#[cfg(test)]
+mod worker_threads_tests {
+    use super::worker_threads_for;
+
+    #[test]
+    fn a_fractional_quota_rounds_up() {
+        // A 2.6 CPU pod: tokio's default would run 2 workers.
+        assert_eq!(worker_threads_for(2.6, 2, 64), Some(3));
+        assert_eq!(worker_threads_for(7.8, 7, 64), Some(8));
+        assert_eq!(worker_threads_for(0.5, 1, 64), None);
+    }
+
+    #[test]
+    fn a_whole_quota_or_a_cpuset_keeps_the_default() {
+        assert_eq!(worker_threads_for(4.0, 4, 64), None);
+        // Pinned to 2 CPUs: never more threads than CPUs.
+        assert_eq!(worker_threads_for(2.6, 2, 2), None);
+    }
+
+    #[test]
+    fn the_quota_of_this_process_is_positive_when_set() {
+        if let Some(q) = super::cgroup_cpu_quota() {
+            assert!(q > 0.0, "{q}");
+        }
     }
 }

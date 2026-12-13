@@ -257,11 +257,12 @@ pub fn main(cli: WorkerCli, started: Instant) -> ExitCode {
         Ok(w) => w,
         Err(e) => return usage(e),
     };
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("ostro-worker")
-        .build()
-    {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    // A fractional CPU quota rounds up, not down (as `ostro server`).
+    if let Some(n) = ostro_server::config::runtime_worker_threads() {
+        builder.worker_threads(n);
+    }
+    let rt = match builder.enable_all().thread_name("ostro-worker").build() {
         Ok(rt) => rt,
         Err(e) => return fail(format!("cannot start the async runtime: {e}")),
     };

@@ -91,6 +91,14 @@ activation also waits for some journal appends while it holds its slot, so a few
 core keep the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high while CPU is idle
 and `ostro_executor_slots_yielded` is not near `max_parked`.
 
+**CPU limits and async worker threads.** Guest code, replay, replication and the API all run
+on the server's async worker threads, one per CPU the process may use. Under a fractional
+cgroup CPU quota (a Kubernetes `limits.cpu` of `2600m`) the server rounds the quota **up**
+(3 threads; the kernel still caps the process at 2.6 CPUs). 1.0.0-rc.3 and earlier rounded down
+(the Rust and tokio default): a 2.6-CPU pod ran 2 worker threads and used about 1.3 of its
+cores during the durable-bench mass release. `TOKIO_WORKER_THREADS` overrides the count
+(`ostro server` and `ostro worker`). Whole-CPU limits are unaffected.
+
 **What bounds memory.** A parked activation keeps its Wasm instance. A node therefore has at
 most `slots + max_parked` leased embedded activations (2,112 by default), and an activation
 parks without its slot only when:

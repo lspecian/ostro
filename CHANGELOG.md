@@ -12,6 +12,11 @@
   the pods used about half their CPU (rc.3 HA drain 132 s vs 63 s single node). Local 3-node
   repro (3 CPUs and 2 async workers per node, like a 2.6-CPU pod): drain 76.5 s -> 51.2 s,
   peak ready queue 2,600 -> 37 per node, effects in flight 300 -> 680 per node.
+- Async worker threads under a fractional CPU limit: the server and `ostro worker` round the
+  cgroup CPU quota up, not down (a 2.6-CPU pod runs 3 worker threads, was 2; the kernel still
+  caps it at 2.6 CPUs). Guest code, replication and the API share these threads, so a 2.6-CPU
+  HA pod used about 1.3 CPUs. `TOKIO_WORKER_THREADS` still overrides. Same repro with 3 worker
+  threads: 53.4 s before the slot change, 43.5 s with both.
 
 ### Fixes
 - Graceful shutdown (SIGTERM) no longer grows with state size: the partitions of a node now
