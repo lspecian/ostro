@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Performance
+- HA mass release: an activation no longer holds its executor slot while it waits for a
+  commit. A hot park now gives the slot back before its pre-park flush (the effect's intent)
+  has committed, and a finishing run gives it back before its terminal commit. On a replicated
+  partition a commit is a follower round trip (0.2-0.35 s mean under load), so a 3-node
+  cluster ran its 64 slots per node mostly waiting: in the durable-bench parked phase (10,000
+  TypeScript agents released at once) thousands of runs waited in `ostro_queue_ready` while
+  the pods used about half their CPU (rc.3 HA drain 132 s vs 63 s single node). Local 3-node
+  repro (3 CPUs and 2 async workers per node, like a 2.6-CPU pod): drain 76.5 s -> 51.2 s,
+  peak ready queue 2,600 -> 37 per node, effects in flight 300 -> 680 per node.
+
 ### Fixes
 - Graceful shutdown (SIGTERM) no longer grows with state size: the partitions of a node now
   drain, checkpoint and close their state stores concurrently (one after the other, a node

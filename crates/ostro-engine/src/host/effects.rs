@@ -236,28 +236,42 @@ impl HostState {
         if !self.hot_waitable(ops) {
             return evict(EvictReason::WaitUnsatisfied);
         }
-        // Intents must be committed before parking so the leader can schedule them.
-        self.flush().await.map_err(flush_trap)?;
         let Some(mut hot) = self.hot.take() else {
             return evict(EvictReason::WaitUnsatisfied);
         };
-        let r = self.parked(&mut hot, ops, mode, hash).await;
+        // Give the executor slot back while parked (crate::exec_slot), already before the
+        // pre-park flush: waiting for its commit needs no CPU, and on a replicated
+        // partition that wait is a follower round trip that would otherwise hold the slot
+        // (HA drain fix 2026-12). An eviction below leaves it given back: the next
+        // activation of the lease resumes it first.
+        let yielded_at = tokio::time::Instant::now();
+        let yielded = self.yield_slot(&hot);
+        // Intents must be committed before parking so the leader can schedule them.
+        let r = match self.flush().await.map_err(flush_trap) {
+            Ok(()) => {
+                self.parked(&mut hot, ops, mode, hash, yielded, yielded_at)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
         self.hot = Some(hot);
         r
     }
 
+    /// The hot park after the pre-park flush committed; `yielded` = the executor slot
+    /// was given back at `yielded_at` (before the flush).
+    #[allow(clippy::too_many_arguments)]
     async fn parked(
         &mut self,
         hot: &mut HotWait,
         ops: &[OpId],
         mode: ostro_types::journal::WaitMode,
         hash: CommandHash,
+        yielded: bool,
+        yielded_at: tokio::time::Instant,
     ) -> wasmtime::Result<Vec<Completion>> {
         let guard = hot.parked.park();
         let parked_at = tokio::time::Instant::now();
-        // Give the executor slot back while parked (crate::exec_slot). An eviction below
-        // leaves it given back: the next activation of the lease resumes it first.
-        let yielded = self.yield_slot(hot);
         // A slot-less park that waits only on in-flight effects holds no slot and no CPU,
         // so it is not cut at `hot_wait` (each cut cost a full replay): it waits for the
         // effects, bounded only by memory pressure (the LRU below), cancellation (lease
@@ -296,7 +310,7 @@ impl HostState {
                     {
                         drop(guard);
                         if yielded {
-                            self.resume_slot(&hot.cancel, parked_at).await?;
+                            self.resume_slot(&hot.cancel, yielded_at).await?;
                         }
                         return self.completions(list);
                     }
@@ -310,6 +324,18 @@ impl HostState {
 }
 
 impl HostState {
+    /// Give the executor slot back once guest code has finished (the terminal flush still
+    /// to commit), under the same gate as a hot park ([`Self::yield_slot`]). Nothing runs
+    /// guest code under this lease afterwards: the slot returns with the lease, and a
+    /// re-activation (a failed terminal flush) resumes it first. `false` without a hot-wait
+    /// wiring or when the gate refuses.
+    pub(crate) fn yield_slot_before_exit(&self) -> bool {
+        let Some(hot) = &self.hot else {
+            return false;
+        };
+        self.yield_slot(hot)
+    }
+
     /// Give the executor slot back for a hot park, when one is wired and the yield is
     /// safe: the node memory budget is not over and the pool can still admit
     /// [`ExecSlot::reserve`](crate::exec_slot::ExecSlot::reserve) more instances of this

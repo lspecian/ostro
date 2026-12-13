@@ -460,6 +460,10 @@ async fn execute(
                         }
                         Err(failure) => ActivationOutcome::Failed { failure },
                     };
+                    // Guest code is done: give the executor slot back before waiting for
+                    // the terminal commit (a follower round trip on a replicated
+                    // partition; HA drain fix 2026-12).
+                    st.yield_slot_before_exit();
                     flush_then(st, ok).await
                 }
             }

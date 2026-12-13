@@ -64,8 +64,12 @@ The embedded executor runs activations under two node-wide limits:
 | `retry_backoff` | `1s` | Base delay between failed attempts (doubling, capped at 60 s). |
 
 **How a parked activation gives its slot back.** When a workflow waits on an effect that is
-still in flight, its activation first commits what it journaled (the effect's intent), then
-parks hot and returns its slot, so the dispatcher can start another run on it. When the effect
+still in flight, its activation returns its slot, commits what it journaled (the effect's
+intent) and parks hot, so the dispatcher can start another run on the slot meanwhile. A run
+that finishes likewise returns its slot before its final commit. Waiting for a commit needs
+no CPU, and on a cluster it is a follower round trip: with the slot held across it (1.0.0-rc.3
+and earlier) the slots of a 3-node cluster sat mostly idle while thousands of runs waited in
+the ready queue. When the effect
 completes, the activation takes a slot again before the guest continues; a resuming activation
 gets the next free slot ahead of new dispatches. Effect semantics do not change: an
 effect is sent after its intent is committed, a re-activation re-issued effect attaches to
@@ -83,8 +87,8 @@ only the time the activation holds its slot.
 So `slots` sizes CPU work, not in-flight I/O. Before 1.0 a parked activation kept its slot,
 and 64 slots with a 4 s LLM call limited a node to 16 calls per second whatever its CPU
 (durable-bench agent workload). The default of 64 still suits an 8-vCPU node: a running
-activation also waits for journal fsyncs while it holds its slot, so a few slots per core keep
-the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high while CPU is idle
+activation also waits for some journal appends while it holds its slot, so a few slots per
+core keep the CPUs busy. Raise it on larger nodes when `ostro_queue_ready` stays high while CPU is idle
 and `ostro_executor_slots_yielded` is not near `max_parked`.
 
 **What bounds memory.** A parked activation keeps its Wasm instance. A node therefore has at
