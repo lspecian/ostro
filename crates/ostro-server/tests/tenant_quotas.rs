@@ -419,8 +419,22 @@ fn jain(x: &[f64]) -> f64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn weights_one_two_four_share_a_saturated_node() {
     // One partition, one executor slot: grants are strictly sequential, so job order is
-    // the dispatcher's selection order.
-    let mut s = server(1, 1).await;
+    // the dispatcher's selection order. `max_parked = 0`: an activation keeps its slot
+    // across its commits (by default it gives the slot back before the terminal commit,
+    // so the blocker below, stalled at that commit, would not hold the slot and the
+    // backlog would never build).
+    let mut s = TestServer::start_with(
+        ServerOpts {
+            partitions: 1,
+            ..ServerOpts::default()
+        },
+        |c| {
+            c.executor.slots = 1;
+            c.executor.max_parked = 0;
+        },
+    )
+    .await;
+    s.wait_ready(Duration::from_secs(10)).await;
     deploy(&s, None).await;
     let weights = [("a", 1u32), ("b", 2), ("c", 4)];
     for (t, w) in weights {
@@ -435,8 +449,8 @@ async fn weights_one_two_four_share_a_saturated_node() {
         .await;
         wait_view(&s, t, move |q| q.weight == Some(w)).await;
     }
-    // A blocker holds the only slot (stalled at its first append) while the backlogs
-    // build, so every tenant is saturated when selection starts.
+    // A blocker holds the only slot (stalled at its first engine append, the terminal
+    // flush) while the backlogs build, so every tenant is saturated when selection starts.
     let gate = Arc::new(Semaphore::new(0));
     *s.hooks.pause_before_append.lock().expect("lock") = Some(Arc::clone(&gate));
     let blocker = start(&s, None, 1).await;
@@ -455,6 +469,11 @@ async fn weights_one_two_four_share_a_saturated_node() {
             ids.push(id);
         }
     }
+    // Precondition: the backlog built behind the blocker (nothing dispatched yet).
+    assert!(
+        ids.iter().all(|id| !granted(&s, id)),
+        "a queued run was dispatched while the blocker held the only slot"
+    );
     gate.add_permits(1 << 20);
     wait_completed(&s, &blocker).await;
     for id in &ids {
