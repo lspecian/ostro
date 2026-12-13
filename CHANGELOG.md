@@ -40,6 +40,15 @@
   probes instead of copying them. Same property, same failure messages (user-approved
   2026-12-13). Test-only.
 
+### Documentation
+- Disk with retention: docs/operations-sizing.md "Steady-state disk with retention" explains
+  why a node's disk grows linearly for its first `[runs] retention` (default `168h`) and then
+  plateaus, what bounds each directory (fjall journals about 64 MB per partition, snapshots
+  about the size of the live state per kept snapshot, WAL above the oldest snapshot, blob GC),
+  with rc.3 measurements. docs/workflow-semantics.md §12 drops the stale Phase 5 caveats (WAL
+  and blobs are reclaimed; a cron run's dedupe row expires with the run, now covered by
+  `apply_retention::expiry_deletes_the_dedupe_row_of_a_cron_run`). No behaviour change.
+
 ## 1.0.0-rc.3 (release candidate, pre-release)
 
 ### Upgrading from 1.0.0-rc.2

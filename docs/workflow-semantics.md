@@ -365,19 +365,23 @@ expire; there is no "keep forever".
   every API (GET and history 404, absent from lists), and its **idempotency key is free**:
   a new start with that key creates a new run. A run that was resumed (§7) before its
   expiry is not deleted by the old expiry timer; it gets a new one when it ends again.
-- **Disk space caveat until Phase 8.** Expiry deletes the run from the partition state, but
-  the **bytes stay in the WAL** (the log is not trimmed until Phase 8 snapshots). **Blobs
-  referenced by expired runs are not garbage-collected in Phase 5.**
-- **Known gaps** (05-09): expiry deletes the run-scoped rows only. A pending guest timer
-  row of a terminal run and a cron dedupe row (`__cron/<schedule>` ‖ fire time) are not
-  run-prefixed and outlive the expiry. A leftover timer row is harmless: a timer that fires
-  for an absent run only loses its row. Cron dedupe rows accumulate until a later phase
-  bounds them.
+- **Disk space.** Expiry deletes every run-scoped row (record, journal, input and result,
+  inbox, waits, children, effects, signal dedupe, DLQ entry, search index and idempotency
+  key, a cron run's `__cron/<schedule>/<fire time>` key included) in one apply. The bytes
+  come back as fjall compacts the deleted rows away, as log retention trims WAL segments below
+  the oldest local snapshot, and as blob GC (`[blob_gc]`, hourly) sweeps blobs no longer
+  referenced. A node therefore stops growing about one retention period after its load
+  becomes steady; until then it grows linearly with the runs it completes. Sizing:
+  [operations-sizing.md](operations-sizing.md#steady-state-disk-with-retention).
+- **Known gap** (05-09): a pending guest timer row of a terminal run is keyed by its due
+  time, not by run, and outlives the expiry until it fires. A timer that fires for an absent
+  run only loses its row.
 
 **Proven by:** `crates/ostro-server/tests/semantics_e2e.rs::retention` (expiry about 1 s
 after completion, 404s, key reuse, resumed run kept, restart),
 `crates/ostro-partition/tests/apply_retention.rs::expiry_deletes_every_run_scoped_row_and_frees_the_idempotency_key`,
 `apply_retention.rs::expiry_keeps_a_dedupe_row_that_points_elsewhere`,
+`apply_retention.rs::expiry_deletes_the_dedupe_row_of_a_cron_run`,
 `apply_retention.rs::expiry_on_a_resumed_run_is_a_no_op`,
 `apply_retention.rs::a_50k_event_run_expires_in_one_apply`, the unit tests
 `retention_defaults_per_profile`, `request_beats_workflow_beats_queue_beats_config`,

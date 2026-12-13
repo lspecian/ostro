@@ -13,12 +13,13 @@
 //!   at this run** (so a key reused after an earlier expiry is untouched). After that a
 //!   `StartRun` with the same key creates a new run.
 //!
-//! Not deleted (documented limits): guest timer rows still pending on a terminal run are
+//! Not deleted (documented limit): guest timer rows still pending on a terminal run are
 //! keyed `due ‖ run ‖ op` with no run prefix, so they stay until they fire (an orphan fire
-//! is an accepted no-op); a cron run's dedupe row lives under `__cron/<schedule>` with the
-//! fire time, which the record does not store, so it stays (it keeps that fire time
-//! claimed). WAL bytes are not reclaimed until Phase 8 (`snapshot_floor` stays 0); blobs are
-//! not garbage-collected in Phase 5.
+//! is an accepted no-op). A cron run's dedupe row (`__cron/<schedule>/<fire_time_ms>`) is
+//! deleted like any other: the record stores the full key. Disk space comes back later and
+//! elsewhere: fjall drops the deleted rows when compaction reaches them, log retention trims
+//! WAL segments below the oldest local snapshot (`leader::retention`), and blob GC sweeps the
+//! blobs no row references any more (`ostro_blob::gc`).
 //!
 //! **Deferred expiry of continue-as-new child predecessors (plan 09-08, D-P9-27, W3).** A
 //! `ContinuedAsNew` run with a parent and `continued_to` set is a live link of a child chain:

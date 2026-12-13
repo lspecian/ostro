@@ -269,6 +269,25 @@ fn expiry_keeps_a_dedupe_row_that_points_elsewhere() {
     assert_eq!(h.get(Table::Dedupe, &dk), Some(rid(77).as_bytes().to_vec()));
 }
 
+/// A schedule-started run's dedupe row (`__cron/<name>/<fire_time_ms>`) is deleted with the
+/// run: the record stores the full key, fire time included, so cron fires do not leave one
+/// dedupe row each behind.
+#[test]
+fn expiry_deletes_the_dedupe_row_of_a_cron_run() {
+    let mut h = H::new();
+    let key = b"__cron/nightly/1700000000000";
+    let r = finished(&mut h, 1, key, TerminalStatus::Completed, false);
+    let dk = dedupe_key("acme/wf", key);
+    assert_eq!(h.get(Table::Dedupe, &dk), Some(r.as_bytes().to_vec()));
+    h.ok(&fire(&r, EXPIRE_OP, 6_000));
+    assert!(h.try_run(&r).is_none());
+    assert!(
+        h.get(Table::Dedupe, &dk).is_none(),
+        "cron dedupe row deleted"
+    );
+    assert!(h.rows_of(&r).is_empty(), "left: {:?}", h.rows_of(&r));
+}
+
 #[test]
 fn expiry_on_a_resumed_run_is_a_no_op() {
     let mut h = H::new();

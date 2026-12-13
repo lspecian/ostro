@@ -229,6 +229,46 @@ plus the snapshots kept (below), plus headroom for the WAL tail between snapshot
 (`[snapshots] bytes_threshold`, 64 MiB per partition at most before a snapshot is due, plus up
 to one `[storage] wal_segment_bytes` segment that is not yet sealed).
 
+### Steady-state disk with retention
+
+A node does **not** grow without bound for completed runs. Every terminal run expires after
+`[runs] retention` (default **`168h`** on `ostro server`, `24h` on `ostro dev`;
+[workflow-semantics.md](workflow-semantics.md#12-retention)), and expiry deletes all of its
+rows, idempotency key and search index entry included. Until the oldest runs reach their
+retention, disk grows linearly with the runs completed; after that, deletes balance new runs
+and the node plateaus. With the server default that plateau is reached about **7 days** after
+the load becomes steady, so a test that runs for less than a week (a 40 h crash campaign, for
+example) only sees the linear part.
+
+Where the bytes of a node go, and what bounds each part:
+
+| Directory | What | Bounded by |
+|---|---|---|
+| `state/` tables | live rows of every run not yet expired, plus deleted rows fjall has not compacted away yet | runs completed per retention period |
+| `state/` journals | fjall's own write-ahead journal, about 64 MB per partition (it rotates at 64 MB; an older one is deleted once its memtables are flushed) | fixed: about `P × 64 MB` (1.5 GB at `P = 24`), up to twice that briefly |
+| `snapshots/` | one copy of each partition's live rows per kept snapshot (`[snapshots] keep`, default 1), lz4-compressed | about the size of the state tables × `keep`; a second copy exists while a new snapshot is written |
+| `wal/` | the log above the oldest kept snapshot | about one `[snapshots] interval` (1 h) of log, or `bytes_threshold` (64 MiB) per partition, plus the active segment |
+| `blobs/` | payloads above the 256 KiB inline limit, modules | blob GC (`[blob_gc]`, hourly, 1 h grace) deletes blobs no row, module or kept snapshot references |
+
+So at the plateau: **disk ≈ (runs per day × bytes per run × retention days) × (1 + `keep`)
++ `P` × 64 MB + one snapshot interval of WAL + live blobs**. Shorten `[runs] retention` (or set
+`retention` per workflow, queue or start request) when that is too large; it applies to runs
+started after the change.
+
+Measured with 1.0.0-rc.3 on one node (WSL2, loaded machine), `trivial-steps` runs with 5 steps
+and a 200-byte input, 1 % of them with a 300 KB input, 20 runs/s for 75 minutes (90,000 runs):
+
+| Configuration | After 60 min | Behaviour |
+|---|---|---|
+| server defaults (`P = 24`, retention `168h`) | state tables 267 MB, snapshots 272 MB, WAL 17 MB after the first hourly snapshot trimmed it from 259 MB, journals 411 MB | linear, about 3.5 KB of table and 3.3 KB of snapshot per run (the 300 KB inputs are 3 KB of that); no run had expired yet |
+| retention `5m`, otherwise defaults | snapshot 22.9 MB (the 5 minutes of live runs), tables 114 MB still holding deletes not yet compacted, WAL 17 MB | live data flat from minute 5; expired runs return 404 |
+| `P = 2`, retention `2m`, snapshots every 2 min, 8 MiB WAL segments, 40 runs/s for 60 min | total between 87 and 217 MB from minute 6 to the end: tables 37-62 MB, snapshot 18 MB, WAL 18-27 MB, journals 7-129 MB (rotating) | plateau: every part cycles within a fixed band |
+
+With 24 partitions and a light load, each partition flushes rarely, so deleted rows stay in
+memtables, journals and small level-0 tables for a long time before compaction drops them;
+the space comes back once there is enough data per partition to compact. Under a sustained
+production load this happens continuously; the third row shows the full cycle in an hour.
+
 ### Audit disk
 
 Each node writes its own audit journal (`<data_dir>/audit`, [audit.md](audit.md)). Records are
