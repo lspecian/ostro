@@ -814,3 +814,206 @@ async fn disk_tier_c_probe_reads_state_store_copies_of_trimmed_copies_only() {
     // The nodes' own stores were only read through copies: they still open here.
     drop(PartitionStore::open(n2.path(), p, count, &StoreConfig::default()).expect("reopen"));
 }
+
+// ---------------------------------------------------------------------------------------
+// disk: incremental campaign checks and the min_insync short-circuit (p13-incr-oracle,
+// user-approved 2026-12-13)
+// ---------------------------------------------------------------------------------------
+
+/// Every selection's ranges are disjoint, in bounds and ascending; new acks are selected on
+/// arrival; every older ack is re-checked within `ceil(len / window)` selections, also while
+/// the log keeps growing.
+#[test]
+fn disk_ack_window_rechecks_every_ack_within_a_lap() {
+    let window = 100;
+    let mut w = disk::AckWindow::new(window);
+    // Batch at which each ack index was last selected.
+    let mut last: Vec<Option<usize>> = Vec::new();
+    let mut len = 0usize;
+    for batch in 0..400 {
+        if batch < 200 {
+            len += 37 + batch % 5;
+        }
+        last.resize(len, None);
+        let sel = if batch == 120 {
+            w.select_all(len)
+        } else {
+            w.select(len)
+        };
+        let idx: Vec<usize> = sel.indexes().collect();
+        assert!(idx.windows(2).all(|p| p[0] < p[1]), "{sel:?}");
+        assert!(idx.iter().all(|i| *i < len), "{sel:?}");
+        assert_eq!(idx.len(), sel.new_count() + sel.old_count());
+        if batch == 120 {
+            assert_eq!(idx.len(), len, "a full selection covers every ack");
+        } else {
+            assert!(sel.old_count() <= window, "{sel:?}");
+        }
+        for i in idx {
+            last[i] = Some(batch);
+        }
+        assert!(
+            last.iter().all(Option::is_some),
+            "new acks are selected on arrival"
+        );
+        // Every ack was selected within the last ceil(len / window) + 1 selections.
+        let lap = len.div_ceil(window) + 1;
+        for (i, b) in last.iter().enumerate() {
+            let b = b.expect("selected");
+            assert!(
+                batch - b <= lap,
+                "ack {i} last checked at {b}, now {batch} (lap {lap})"
+            );
+        }
+    }
+    // A tiny log: the window never selects an ack twice in one selection.
+    let mut w = disk::AckWindow::new(10);
+    w.select(3);
+    let sel = w.select(5);
+    assert_eq!(sel.new, 3..5);
+    assert_eq!(sel.old_count(), 3, "{sel:?}");
+    let picked = sel.pick(
+        &(0..5)
+            .map(|_| ack(&RunId::new_v7(PartitionId(0))))
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(picked.len(), 5);
+}
+
+/// The state store is consulted only while a run lacks `min_insync` holders, and no further
+/// once it has them; a run short of holders still fails, naming every holder.
+#[test]
+fn disk_state_probe_stops_at_min_insync() {
+    use std::cell::RefCell;
+    let p = PartitionId(1);
+    let (r1, r2, r3) = (RunId::new_v7(p), RunId::new_v7(p), RunId::new_v7(p));
+    // Nodes 1-3 trimmed at 5 (none holds r1/r3 in its WAL); r2 in nodes 1 and 2's WAL.
+    let scans: Vec<disk::LogScan> = (1..=3)
+        .map(|n| {
+            let cmds = if n < 3 {
+                vec![start_run(&r2)]
+            } else {
+                vec![la(1, 1)]
+            };
+            scan_of(n, p, vec![(5, cmds)])
+        })
+        .collect();
+    let calls = RefCell::new(Vec::new());
+    // r1 in every node's state store; r3 only in node 2's.
+    let probe = |n: u64, _: PartitionId, r: &RunId| {
+        calls.borrow_mut().push((n, *r));
+        *r == r1 || (*r == r3 && n == 2)
+    };
+    let rep = disk::acked_on_scans(&scans, &[ack(&r1), ack(&r2), ack(&r3)], 2, probe);
+    let calls = calls.into_inner();
+    assert_eq!(
+        calls.iter().filter(|(_, r)| *r == r1).count(),
+        2,
+        "r1: probing stops at min_insync: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|(_, r)| *r == r2),
+        "r2 has min_insync WAL holders: no probe: {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|(_, r)| *r == r3).count(),
+        3,
+        "r3: a short run probes every copy: {calls:?}"
+    );
+    assert_eq!(rep.violations.len(), 1, "{rep}");
+    assert!(
+        rep.mentions(&r3.to_string()) && rep.mentions("on 1 node(s) [2] < min_insync 2"),
+        "{rep}"
+    );
+    // WAL and state evidence together, holders listed in node order.
+    let scans = vec![
+        scan_of(1, p, vec![(5, vec![la(1, 1)])]),
+        scan_of(2, p, vec![(5, vec![start_run(&r1)])]),
+        scan_of(3, p, vec![(5, vec![la(1, 1)])]),
+    ];
+    let rep = disk::acked_on_scans(&scans, &[ack(&r1)], 3, |n, _, _| n == 3);
+    assert!(rep.mentions("on 2 node(s) [2, 3] < min_insync 3"), "{rep}");
+}
+
+/// Real stores: a run deleted from enough nodes' state stores fails the short-circuited
+/// tier-C oracle (state probes on hard-linked copies), naming the remaining holder; while
+/// `min_insync` stores hold it, it passes. The nodes' stores are left untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disk_tier_c_flags_a_run_deleted_on_enough_nodes() {
+    use ostro_partition::store::keys::run_key;
+    let p = PartitionId(1);
+    let count = PartitionCount::new(4).expect("count");
+    let (r1, r2) = (RunId::new_v7(p), RunId::new_v7(p));
+    let dirs: Vec<TempDir> = (0..3).map(|_| tempfile::tempdir().expect("dir")).collect();
+    for d in &dirs {
+        // WAL trimmed below 2: both runs live only in the state store.
+        write_log_from(d.path(), p, 2, vec![(1, vec![la(1, 1)])]).await;
+        store_with_runs(d.path(), p, &[&r1, &r2]);
+        // Flush the memtables: the runs live in table files (hard-linked by the probe).
+        let (store, _) =
+            PartitionStore::open(d.path(), p, count, &StoreConfig::default()).expect("open");
+        store.release_memtables(0).expect("seal");
+        while !store.finish_memtable_release(Offset(3)).expect("flush") {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let tables = |d: &TempDir| -> Vec<std::path::PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read_dir").flatten() {
+                if e.file_type().expect("type").is_dir() {
+                    walk(&e.path(), out);
+                } else if e.path().parent().is_some_and(|p| p.ends_with("tables")) {
+                    out.push(e.path());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&d.path().join("state"), &mut out);
+        out
+    };
+    assert!(!tables(&dirs[0]).is_empty(), "the fixture has table files");
+    let views: Vec<DataDirView> = dirs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| view(i as u64 + 1, d))
+        .collect();
+    let acks = [ack(&r1), ack(&r2)];
+    let ok = disk::acked_on_disk_copies(&views, &acks, 2, count);
+    assert!(ok.is_ok(), "{ok}");
+
+    // Delete r1 from nodes 2 and 3: only node 1 still holds it.
+    for d in &dirs[1..] {
+        let (store, meta) =
+            PartitionStore::open(d.path(), p, count, &StoreConfig::default()).expect("open");
+        let mut b = store.batch();
+        b.remove(Table::Runs, run_key(&r1));
+        b.commit(&MetaUpdate {
+            applied: Offset(4),
+            state_hash: [8; 32],
+            cursor: meta.cursor.clone(),
+            inbound_seen_changed: Vec::new(),
+        })
+        .expect("commit");
+    }
+    let bad = disk::acked_on_disk_copies(&views, &acks, 2, count);
+    assert_eq!(bad.violations.len(), 1, "{bad}");
+    assert!(
+        bad.mentions(&r1.to_string())
+            && bad.mentions("partition 1")
+            && bad.mentions("on 1 node(s) [1] < min_insync 2")
+            && !bad.mentions(&r2.to_string()),
+        "{bad}"
+    );
+    // The probe's links are gone with its copies; the nodes' stores still open.
+    #[cfg(unix)]
+    for d in &dirs {
+        use std::os::unix::fs::MetadataExt as _;
+        for t in tables(d) {
+            let links = std::fs::metadata(&t).expect("table").nlink();
+            assert_eq!(links, 1, "{} still linked", t.display());
+        }
+    }
+    for d in &dirs {
+        drop(PartitionStore::open(d.path(), p, count, &StoreConfig::default()).expect("reopen"));
+    }
+}

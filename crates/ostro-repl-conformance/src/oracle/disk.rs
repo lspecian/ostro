@@ -23,7 +23,7 @@ use ostro_types::command::decode_command;
 use ostro_types::{Cmd, Epoch, Offset, PartitionCount, PartitionId, RunId};
 use tempfile::TempDir;
 
-use super::{Report, copy_dir};
+use super::Report;
 use crate::harness::DataDirView;
 use crate::harness::inproc::Ack;
 
@@ -237,6 +237,12 @@ pub fn acked_on_disk_with(
 
 /// The core of [`acked_on_disk_with`] over already-scanned logs (pure; used by the oracle
 /// self-tests to model trimmed copies exactly).
+///
+/// For each ack the WAL evidence (every copy's decoded `StartRun` set) is counted first;
+/// `in_state` is consulted only while the run still has fewer than `min_insync` holders,
+/// one trimmed copy at a time, and no further once `min_insync` is reached (p13-incr-oracle,
+/// user-approved 2026-12-13: same property, fewer state-store probes). A violation has
+/// consulted every copy, so it names every holder, exactly as before.
 pub fn acked_on_scans(
     scans: &[LogScan],
     acks: &[Ack],
@@ -255,17 +261,27 @@ pub fn acked_on_scans(
                 continue;
             }
         };
-        let holders: Vec<u64> = scans
-            .iter()
-            .zip(&started)
-            .filter(|(s, _)| s.partition.0 == a.partition)
-            .filter(|(s, ids)| {
-                ids.contains(run.as_bytes().as_slice())
-                    || (s.is_trimmed() && in_state(s.node, s.partition, &run))
-            })
-            .map(|(s, _)| s.node)
+        let copies: Vec<usize> = (0..scans.len())
+            .filter(|i| scans[*i].partition.0 == a.partition)
             .collect();
-        if holders.len() < min_insync {
+        // Scan indexes holding the run: WAL evidence first, then trimmed copies' stores.
+        let mut held: Vec<usize> = copies
+            .iter()
+            .copied()
+            .filter(|i| started[*i].contains(run.as_bytes().as_slice()))
+            .collect();
+        for &i in &copies {
+            if held.len() >= min_insync {
+                break;
+            }
+            let s = &scans[i];
+            if !held.contains(&i) && s.is_trimmed() && in_state(s.node, s.partition, &run) {
+                held.push(i);
+            }
+        }
+        if held.len() < min_insync {
+            held.sort_unstable();
+            let holders: Vec<u64> = held.iter().map(|i| scans[*i].node).collect();
             report.violation(format!(
                 "acked run {} (partition {}) is on disk on {} node(s) {holders:?} < min_insync {min_insync}",
                 a.run_id,
@@ -277,15 +293,159 @@ pub fn acked_on_scans(
     report
 }
 
+/// Which acknowledgements an incremental disk check covers (p13-incr-oracle, user-approved
+/// 2026-12-13). The ack log only grows (index `i` is always the same ack). Each
+/// [`select`](Self::select) returns every ack added since the previous selection plus a
+/// window of at most `window` older ones that walks through all older acks and wraps, so
+/// every ack is re-checked once per lap. A full check ([`select_all`](Self::select_all))
+/// covers everything and marks it seen.
+#[derive(Clone, Debug)]
+pub struct AckWindow {
+    window: usize,
+    /// Acks `[0, seen)` were selected as new at least once.
+    seen: usize,
+    /// Next older ack the rotating window starts at.
+    cursor: usize,
+}
+
+/// One [`AckWindow`] selection: index ranges into the ack log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AckSelection {
+    /// Acks added since the previous selection.
+    pub new: std::ops::Range<usize>,
+    /// The rotating sample of older acks (two ranges when it wraps).
+    pub old: Vec<std::ops::Range<usize>>,
+}
+
+impl AckSelection {
+    /// Number of new acks.
+    pub fn new_count(&self) -> usize {
+        self.new.len()
+    }
+
+    /// Number of older acks re-checked.
+    pub fn old_count(&self) -> usize {
+        self.old.iter().map(|r| r.len()).sum()
+    }
+
+    /// Every selected index, ascending.
+    pub fn indexes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.old.iter().cloned().flatten().chain(self.new.clone())
+    }
+
+    /// The selected acks of `acks` (the log the selection was made over).
+    pub fn pick(&self, acks: &[Ack]) -> Vec<Ack> {
+        self.indexes().map(|i| acks[i].clone()).collect()
+    }
+
+    /// `"N new + M older [a..b)"` for logs.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} new [{}..{}) + {} older {:?}",
+            self.new_count(),
+            self.new.start,
+            self.new.end,
+            self.old_count(),
+            self.old
+        )
+    }
+}
+
+impl AckWindow {
+    /// A window re-checking at most `window` older acks per selection.
+    pub fn new(window: usize) -> Self {
+        Self {
+            window,
+            seen: 0,
+            cursor: 0,
+        }
+    }
+
+    /// The next incremental selection over an ack log of `len` acks.
+    pub fn select(&mut self, len: usize) -> AckSelection {
+        let older = self.seen.min(len);
+        let new = older..len;
+        let mut old = Vec::new();
+        let take = self.window.min(older);
+        if take > 0 {
+            let start = self.cursor % older;
+            let end = start + take;
+            if end <= older {
+                old.push(start..end);
+            } else {
+                old.push(0..end - older);
+                old.push(start..older);
+            }
+            self.cursor = end % older;
+        }
+        self.seen = len;
+        AckSelection { new, old }
+    }
+
+    /// A full selection over `len` acks (every ack; all marked seen).
+    pub fn select_all(&mut self, len: usize) -> AckSelection {
+        self.seen = len;
+        AckSelection {
+            new: 0..len,
+            old: Vec::new(),
+        }
+    }
+}
+
+/// Attempts at taking an openable copy of a running node's state store.
+const COPY_ATTEMPTS: usize = 3;
+
+/// Copy a fjall state dir (`from` may belong to a running node) to `to`. Files directly
+/// under a `tables` or `blobs` dir are hard-linked instead of copied when possible:
+/// lsm-tree creates those files once under a fresh id (`File::create_new`), never writes
+/// to them afterwards and only ever unlinks them, so a link sees exactly the bytes a copy
+/// would and the node never observes the copy (a copy's own recovery or compaction only
+/// unlinks its links and creates new files). Everything else (journals, which fjall
+/// appends to and truncates on recovery, version files, the `lock` file, whose lock is
+/// per inode) is copied. A file removed by the live node between listing and copy or link
+/// is skipped (as `copy_dir` does); a link that fails otherwise (another filesystem) falls
+/// back to a copy.
+fn copy_state_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    let immutable = from
+        .file_name()
+        .is_some_and(|n| n == "tables" || n == "blobs");
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst = to.join(entry.file_name());
+        if ty.is_dir() {
+            copy_state_dir(&entry.path(), &dst)?;
+        } else if ty.is_file() {
+            let res = if immutable {
+                match std::fs::hard_link(entry.path(), &dst) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        std::fs::copy(entry.path(), &dst).map(|_| ())
+                    }
+                    r => r,
+                }
+            } else {
+                std::fs::copy(entry.path(), &dst).map(|_| ())
+            };
+            match res {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An opened copy of one store (the store is dropped before its temp dir).
 type StoreCopy = (PartitionStore, TempDir);
 
 /// The state-store probe [`acked_on_disk_with`] takes, for data dirs of nodes that may be
 /// running (tier C: the trimmed-log rule applied to the cluster campaign and the tier-C final
 /// checks, user-approved 2026-11-24, D-P12-28). The first time a `(node, partition)` is asked
-/// about, that node's `<data>/state/pNNNN` is copied to a temp dir and opened there (as
-/// [`super::standby::measure`] does): the node's own store is never opened, written or
-/// locked. A store that does not exist or cannot be copied or opened holds nothing (the run
+/// about, that node's `<data>/state/pNNNN` is copied to a temp dir (immutable table files
+/// hard-linked, see `copy_state_dir`) and opened there (as [`super::standby::measure`]
+/// does): the node's own store is never opened, written or locked. A store that does not exist or cannot be copied or opened holds nothing (the run
 /// then needs evidence elsewhere) and is listed by [`StateStoreCopies::errors`]. The probe
 /// is consulted only for trimmed copies ([`acked_on_scans`]); it does not change the rule.
 pub struct StateStoreCopies {
@@ -313,12 +473,30 @@ impl StateStoreCopies {
         if !src.is_dir() {
             return Err(format!("{} does not exist", src.display()));
         }
-        let tmp = tempfile::tempdir().map_err(|e| format!("tempdir: {e}"))?;
-        copy_dir(&src, &state_dir(tmp.path(), p))
-            .map_err(|e| format!("copy {}: {e}", src.display()))?;
-        let (store, _) = PartitionStore::open(tmp.path(), p, self.count, &StoreConfig::default())
-            .map_err(|e| format!("open copy of {}: {e}", src.display()))?;
-        Ok((store, tmp))
+        // The copy is taken while the node may be flushing or compacting, so its files can
+        // be mutually inconsistent (a version naming a table created after the listing, or
+        // one compacted away before it). Such a copy fails to open; take a fresh one.
+        let mut last = String::new();
+        for _ in 0..COPY_ATTEMPTS {
+            // Next to the data dir when possible: same filesystem, so tables can be linked.
+            let tmp = root
+                .parent()
+                .and_then(|d| {
+                    tempfile::Builder::new()
+                        .prefix(".disk-oracle-state-")
+                        .tempdir_in(d)
+                        .ok()
+                })
+                .map_or_else(tempfile::tempdir, Ok)
+                .map_err(|e| format!("tempdir: {e}"))?;
+            copy_state_dir(&src, &state_dir(tmp.path(), p))
+                .map_err(|e| format!("copy {}: {e}", src.display()))?;
+            match PartitionStore::open(tmp.path(), p, self.count, &StoreConfig::default()) {
+                Ok((store, _)) => return Ok((store, tmp)),
+                Err(e) => last = format!("open copy of {}: {e}", src.display()),
+            }
+        }
+        Err(last)
     }
 
     /// Whether `node`'s state store of `p` holds `run`'s record (decoded, as

@@ -22,7 +22,12 @@
 //!   restarts clean.
 //!
 //! After every batch of 10 faults: acknowledged ⇒ on disk on `min_insync` nodes (a trimmed
-//! copy may evidence a run by its state store: D-P12-27, applied here by D-P12-28). At the end:
+//! copy may evidence a run by its state store: D-P12-27, applied here by D-P12-28),
+//! incrementally (p13-incr-oracle, user-approved 2026-12-13): the acks added since the
+//! previous batch plus a rotating window of up to 2,000 older ones (`AckWindow`: every ack
+//! is re-checked once per lap), and over every ack so far every
+//! `OSTRO_CAMPAIGN_FULL_CHECK_EVERY` faults (default 100); the final checks include a full
+//! one. At the end:
 //! every acknowledged run completes (0 lost acked runs), no run's journal holds a duplicate
 //! entry (history seqs strictly increasing, exactly 3 `step_completed` with distinct names,
 //! read from the leader after convergence), replica identity below the HW, the LA rule and
@@ -39,7 +44,7 @@ use std::time::{Duration, Instant};
 use ostro_repl_conformance::harness::inproc::Ack;
 use ostro_repl_conformance::harness::process::{ProcCluster, ProcOptions};
 use ostro_repl_conformance::harness::{ApiClient, ClusterHarness, ClusterSpec, DataDirView};
-use ostro_repl_conformance::oracle::disk::acked_on_disk_copies;
+use ostro_repl_conformance::oracle::disk::{AckWindow, acked_on_disk_copies};
 use ostro_repl_conformance::scenarios::process::tools::{
     HintClient, Start, deploy, final_checks, meta_leader, published, published_all,
 };
@@ -56,6 +61,10 @@ const CLIENTS: usize = 4;
 /// Pause between a client's acknowledged start and its next one (bounds the ack log).
 const PACE: Duration = Duration::from_millis(100);
 const BATCH: usize = 10;
+/// Older acks re-checked per incremental batch check (a window walking through all of them).
+const OLD_WINDOW: usize = 2_000;
+/// Default faults between full batch checks (`OSTRO_CAMPAIGN_FULL_CHECK_EVERY`).
+const FULL_CHECK_EVERY: usize = 100;
 const HEAL_LIMIT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -332,6 +341,13 @@ async fn cluster_crash_campaign() {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut counts: BTreeMap<Fault, usize> = BTreeMap::new();
     let mut batch_checks = 0usize;
+    let full_every: usize = std::env::var("OSTRO_CAMPAIGN_FULL_CHECK_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(FULL_CHECK_EVERY);
+    let mut window = AckWindow::new(OLD_WINDOW);
+    let mut next_full = full_every;
     for i in 0..faults {
         let kind = KINDS[rng.random_range(0..KINDS.len())];
         let what = inject(&mut c, kind, &mut rng).await;
@@ -339,14 +355,31 @@ async fn cluster_crash_campaign() {
         wait_healthy(&c, &what).await;
         if (i + 1) % BATCH == 0 {
             let snapshot = acks.lock().await.clone();
-            if let Err(e) = disk_check(&c, &snapshot) {
-                panic!("after fault {} ({what}): {e}", i + 1);
+            let full = i + 1 >= next_full;
+            let sel = if full {
+                next_full += full_every;
+                window.select_all(snapshot.len())
+            } else {
+                window.select(snapshot.len())
+            };
+            let what_check = if full {
+                format!("full disk check over {} acks", snapshot.len())
+            } else {
+                format!(
+                    "incremental disk check over {} of {} acks",
+                    sel.describe(),
+                    snapshot.len()
+                )
+            };
+            let t = Instant::now(); // clock-exempt: measurement
+            if let Err(e) = disk_check(&c, &sel.pick(&snapshot)) {
+                panic!("after fault {} ({what}), {what_check}: {e}", i + 1);
             }
             batch_checks += 1;
             println!(
-                "faults {}/{faults}: {} acked runs on disk on >= min_insync nodes ({:?} elapsed)",
+                "faults {}/{faults}: {what_check}: pass in {:?} ({:?} elapsed)",
                 i + 1,
-                snapshot.len(),
+                t.elapsed(),
                 t_start.elapsed()
             );
         }
@@ -424,7 +457,7 @@ async fn cluster_crash_campaign() {
     let _ = writeln!(out, "faults by kind: {counts:?}");
     let _ = writeln!(
         out,
-        "acknowledged runs: {}; batch disk checks: {batch_checks} (every {BATCH} faults)",
+        "acknowledged runs: {}; batch disk checks: {batch_checks} (every {BATCH} faults, full every {full_every}, else new acks + {OLD_WINDOW} older)",
         acks.len()
     );
     let _ = writeln!(out, "lost acked runs: {lost_n}");

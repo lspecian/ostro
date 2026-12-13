@@ -367,6 +367,7 @@ gate campaign (≥ 10,000 faults, 4 h time box) is run by hand.
 | `OSTRO_UPGRADE_ITERS` | 1 (gate and CI: 3) | rolling upgrade iterations |
 | `OSTRO_CAMPAIGN_FAULTS` | 50 (smoke ≥ 500, gate ≥ 10,000) | Phase 13 campaign faults |
 | `OSTRO_CAMPAIGN_TIMEBOX_S` | 14400 (4 h) | no new fault after this; the report carries `HUMAN_NEEDED` |
+| `OSTRO_CAMPAIGN_FULL_CHECK_EVERY` | 100 | faults between full "acked ⇒ on disk" batch checks in both campaigns (P12 and P13); the other batch checks (every 10 faults) cover the new acks plus a rotating window of 2,000 older ones; the final check is always full |
 | `OSTRO_SHUTDOWN_REPEATS` | 10 | `process_shutdown` SIGTERMs |
 | `OSTRO_PREV_BIN` | unset (SKIP) | previous release binary for a real N−1 upgrade (human_needed until the first release tag) |
 | `OSTRO_P13_CHILD_RUNS` | on | `0` leaves cross-partition child runs out of the workload (a diagnostic switch; 13-19 finding 1 was fixed in d33fce7 and CI runs with child runs on); every report names the mode |

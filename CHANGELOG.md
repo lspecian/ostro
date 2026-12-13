@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Testing
+- Crash campaigns (`cluster_campaign`, `cluster_campaign_p13`): the per-batch "acknowledged ⇒
+  on disk on `min_insync` nodes" check no longer re-checks every ack since the start after each
+  batch of 10 faults (its cost grew quadratically: ~30 min per check at fault 2,500). Each batch
+  checks the acks added since the previous one plus a rotating window of 2,000 older acks (every
+  ack is re-checked once per lap); every `OSTRO_CAMPAIGN_FULL_CHECK_EVERY` faults (default 100)
+  and at the end the check covers every ack. The disk oracle stops probing state stores once a
+  run has `min_insync` holders and hard-links the immutable table files of the store copies it
+  probes instead of copying them. Same property, same failure messages (user-approved
+  2026-12-13). Test-only.
+
 ## 1.0.0-rc.3 (release candidate, pre-release)
 
 ### Upgrading from 1.0.0-rc.2

@@ -35,7 +35,10 @@
 //! partitions use the static nodes; every other fault takes joined nodes too.
 //!
 //! After every batch of 10 faults: acknowledged ⇒ on disk on `min_insync` non-removed
-//! nodes. At the end: every acknowledged run completes exactly once (0 lost acked runs, 0
+//! nodes, incrementally (p13-incr-oracle, user-approved 2026-12-13): the acks added since
+//! the previous batch plus a rotating window of up to 2,000 older ones (`AckWindow`: every
+//! ack is re-checked once per lap), and over every ack so far every
+//! `OSTRO_CAMPAIGN_FULL_CHECK_EVERY` faults (default 100). At the end: every acknowledged run completes exactly once (0 lost acked runs, 0
 //! duplicate journal entries, one run id per key), the Phase 12 final checks, the
 //! membership oracles over the status samples taken throughout (`voters_odd`,
 //! `joint_left_within(5 s)`, `removed_never_return` over every node's meta log) and the
@@ -51,7 +54,7 @@ use std::time::Duration;
 use ostro_repl_conformance::harness::p13::{NodeOpts, P13Harness};
 use ostro_repl_conformance::harness::process::ProcCluster;
 use ostro_repl_conformance::harness::{ClusterHarness, DataDirView};
-use ostro_repl_conformance::oracle::disk::acked_on_disk_copies;
+use ostro_repl_conformance::oracle::disk::{AckWindow, acked_on_disk_copies};
 use ostro_repl_conformance::oracle::p13_membership::{
     StatusSample, joint_left_within, removed_never_return, voters_odd,
 };
@@ -70,6 +73,10 @@ use tokio::time::Instant;
 
 const TEST: &str = "cluster_campaign_p13";
 const BATCH: usize = 10;
+/// Older acks re-checked per incremental batch check (a window walking through all of them).
+const OLD_WINDOW: usize = 2_000;
+/// Default faults between full batch checks (`OSTRO_CAMPAIGN_FULL_CHECK_EVERY`).
+const FULL_CHECK_EVERY: usize = 100;
 const HEAL_LIMIT: Duration = Duration::from_secs(180);
 const RUN_T: Duration = Duration::from_secs(120);
 /// Bound on a removed node leaving the meta configuration (leader's view) before its kill.
@@ -456,6 +463,7 @@ async fn campaign(
     cp: &mut Campaign,
     faults: usize,
     timebox: Duration,
+    full_every: usize,
     out: &mut String,
 ) -> Result<(), ScenarioFailure> {
     deploy_guests(&cp.c, &WORKLOAD_GUESTS).await?;
@@ -474,6 +482,9 @@ async fn campaign(
     let phase_a_faults = (faults / 5).max(10).min(faults);
     let mut counts: BTreeMap<Fault, usize> = BTreeMap::new();
     let mut batch_checks = 0usize;
+    let mut full_checks = 0usize;
+    let mut window = AckWindow::new(OLD_WINDOW);
+    let mut next_full = full_every;
     let mut injected = 0usize;
     let mut human_needed = None;
     for i in 0..faults {
@@ -493,10 +504,31 @@ async fn campaign(
         cp.heal(&what).await?;
         if (i + 1) % BATCH == 0 {
             let snapshot = cp.load.as_ref().map(Load::snapshot).unwrap_or_default();
-            cp.disk_check(&snapshot).map_err(|mut e| {
-                e.detail = format!("after fault {} ({what}): {}", i + 1, e.detail);
+            let full = i + 1 >= next_full;
+            let sel = if full {
+                next_full += full_every;
+                window.select_all(snapshot.len())
+            } else {
+                window.select(snapshot.len())
+            };
+            let what_check = if full {
+                format!("full disk check over {} acks", snapshot.len())
+            } else {
+                format!(
+                    "incremental disk check over {} of {} acks",
+                    sel.describe(),
+                    snapshot.len()
+                )
+            };
+            let t = Instant::now(); // clock-exempt: measurement
+            cp.disk_check(&sel.pick(&snapshot)).map_err(|mut e| {
+                e.detail = format!("after fault {} ({what}), {what_check}: {}", i + 1, e.detail);
                 e
             })?;
+            println!("{what_check}: pass in {:?}", t.elapsed());
+            if full {
+                full_checks += 1;
+            }
             batch_checks += 1;
             println!(
                 "faults {}/{faults} ({}): last {what}; members {:?}; {:?} elapsed",
@@ -522,7 +554,7 @@ async fn campaign(
     );
     let _ = writeln!(
         out,
-        "batch checks: {batch_checks} (every {BATCH} faults); final disk check over {} acks on members {:?}: pass",
+        "batch checks: {batch_checks} (every {BATCH} faults; {full_checks} full, every {full_every} faults; the rest incremental: new acks + {OLD_WINDOW} older); final disk check over {} acks on members {:?}: pass",
         acks.len(),
         cp.members()
     );
@@ -584,6 +616,11 @@ async fn cluster_campaign_with_membership_and_upgrade_faults() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(4 * 3600),
     );
+    let full_every: usize = std::env::var("OSTRO_CAMPAIGN_FULL_CHECK_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(FULL_CHECK_EVERY);
     let seed = 1919u64;
     let t0 = Instant::now(); // clock-exempt: measurement
     let c = start_static(seed, Some(1))
@@ -602,10 +639,10 @@ async fn cluster_campaign_with_membership_and_upgrade_faults() {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "cluster_campaign_p13 (13-19, tier C): seed {seed}, OSTRO_CAMPAIGN_FAULTS={faults}, 3 static processes at level 1 (+ joins), RF 3, min_insync 2\n{}",
+        "cluster_campaign_p13 (13-19, tier C): seed {seed}, OSTRO_CAMPAIGN_FAULTS={faults}, OSTRO_CAMPAIGN_FULL_CHECK_EVERY={full_every}, 3 static processes at level 1 (+ joins), RF 3, min_insync 2\n{}",
         host_line()
     );
-    let r = campaign(&mut cp, faults, timebox, &mut out).await;
+    let r = campaign(&mut cp, faults, timebox, full_every, &mut out).await;
     let _ = writeln!(
         out,
         "result: {}; elapsed {:?}",
