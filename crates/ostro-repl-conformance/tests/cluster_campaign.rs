@@ -6,7 +6,9 @@
 //! ```
 //!
 //! The cluster lives on `/dev/shm` unless `OSTRO_PROC_ROOT` names another dir (a 10,000-fault
-//! run needs ~13 KB per acknowledged run: put it on disk).
+//! run needs ~13 KB per acknowledged run: put it on disk). `OSTRO_CAMPAIGN_SEED` replaces the
+//! default seed 1741 and `OSTRO_CAMPAIGN_REPORT_DIR` (absolute) the report dir, so several
+//! shards with distinct seeds can run side by side.
 //!
 //! Three `ostro server` processes (RF 3, min_insync 2, the tier-C test timings) under a
 //! continuous workload (4 closed-loop clients, 100 ms apart, starting 3-step `trivial-steps`
@@ -85,7 +87,10 @@ const KINDS: [Fault; 5] = [
 ];
 
 fn report_dir() -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/campaign-p12");
+    let d = match std::env::var_os("OSTRO_CAMPAIGN_REPORT_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/campaign-p12"),
+    };
     std::fs::create_dir_all(&d).expect("report dir");
     d
 }
@@ -324,7 +329,10 @@ async fn cluster_crash_campaign() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(500);
-    let seed = 1741u64;
+    let seed: u64 = std::env::var("OSTRO_CAMPAIGN_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1741);
     let spec = ClusterSpec {
         seed,
         ..ClusterSpec::default()

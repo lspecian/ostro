@@ -45,7 +45,9 @@
 //! upgrade oracles (`no_gated_before_finalize_from(1)`, `no_reject_continue`). Time box:
 //! `OSTRO_CAMPAIGN_TIMEBOX_S` (default 4 h, the 12-17 rule): when it is reached no further
 //! fault is injected, the oracles still run and the report carries a `HUMAN_NEEDED` line.
-//! Report: `$OSTRO_P13_REPORT_DIR/cluster_campaign_p13/report.txt`.
+//! Report: `$OSTRO_P13_REPORT_DIR/cluster_campaign_p13/report.txt`. `OSTRO_CAMPAIGN_SEED`
+//! replaces the default seed 1919 (shards with distinct seeds run side by side, each with its
+//! own `OSTRO_PROC_ROOT` and report dir).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -621,7 +623,10 @@ async fn cluster_campaign_with_membership_and_upgrade_faults() {
         .and_then(|v| v.parse().ok())
         .filter(|n| *n > 0)
         .unwrap_or(FULL_CHECK_EVERY);
-    let seed = 1919u64;
+    let seed: u64 = std::env::var("OSTRO_CAMPAIGN_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1919);
     let t0 = Instant::now(); // clock-exempt: measurement
     let c = start_static(seed, Some(1))
         .await

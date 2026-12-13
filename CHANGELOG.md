@@ -39,6 +39,10 @@
   run has `min_insync` holders and hard-links the immutable table files of the store copies it
   probes instead of copying them. Same property, same failure messages (user-approved
   2026-12-13). Test-only.
+- Crash campaigns can run as parallel shards: `OSTRO_CAMPAIGN_SEED` sets the schedule seed of
+  either campaign (defaults unchanged: 1741 for P12, 1919 for P13) and `OSTRO_CAMPAIGN_REPORT_DIR`
+  the P12 report dir, so shards with distinct seeds, each with its own `OSTRO_PROC_ROOT`, can
+  run side by side. Test-only.
 
 ### Documentation
 - Disk with retention: docs/operations-sizing.md "Steady-state disk with retention" explains
