@@ -34,6 +34,17 @@
   while one still queued behind another partition's is not started (one took minutes under I/O
   load and the shutdown waited for it). A state store close slower than 1 s is logged with its
   duration.
+- Leader balance after a rolling restart of the metadata leader: a node that returned before
+  (or as) its successor took over metadata leadership now gets its preferred partition
+  leaderships back within seconds, not after the 5 min periodic pass. The placement
+  controller started a rebalance burst only when it saw a partition's ISR gain a member; a new
+  metadata leader only recorded the ISR on its first tick, and the restarted node rejoined
+  every ISR about 200 ms after its restart, so no rejoin was ever seen. A burst now also starts,
+  from the state on every tick, when a partition's preferred replica becomes available (live,
+  Active and in the ISR) while another replica leads; on the first tick as metadata leader
+  every such partition counts. An explicit handoff away from an available preferred replica
+  still waits for the periodic pass. The 3 s settle delay and the `max_concurrent_moves`
+  limit per pass are unchanged.
 
 ### Testing
 - Crash campaigns (`cluster_campaign`, `cluster_campaign_p13`): the per-batch "acknowledged ⇒

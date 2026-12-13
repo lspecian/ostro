@@ -151,15 +151,19 @@ command (MetaCommand 8), CAS'd on the partition's `isr_version`. The in-flight s
   policy, whenever no reassignment is in flight. It hands partitions back to their preferred
   replica (the first replica of the placement) once that replica is live and in the
   published ISR, at most `max_concurrent_moves` handoffs at a time. A pass runs:
-  - about 3 s after a replica **rejoins** the ISR or the Active membership changes (the
-    *rejoin burst*, repeated every controller tick until every partition is back or its
-    preferred replica is not eligible);
+  - about 3 s after a replica **rejoins** the ISR, the Active membership changes, or a
+    preferred replica that does not lead becomes live and in-ISR (the *rejoin burst*,
+    repeated every controller tick until every partition is back or its preferred replica
+    is not eligible);
   - every `[cluster] leader_rebalance_interval` (5 min) as a fallback;
   - at once on `ostro cluster rebalance`, which also plans replica moves.
 
   A balance handoff that did not move is retried after 10 s. The first controller tick of a
-  new meta leader only records the ISR, so a rejoin that happened during a meta failover is
-  picked up by the next ISR change or the periodic pass. Before 2026-12 the balancer ran only
+  new meta leader starts a burst when any partition's live, in-ISR preferred replica does not
+  lead, so a node that returned during a meta failover (a rolling restart of the meta
+  leader) gets its leaderships back within seconds (before rc.4 it waited for the periodic
+  pass). A leader moved away from an eligible preferred replica by an explicit handoff
+  starts no burst; the periodic pass balances it. Before 2026-12 the balancer ran only
   with a policy, one move per interval: failover leaders piled up on the survivors, and a
   later kill of the overloaded node re-sent every effect it had in flight.
 - Unplaced (epoch-0) partitions are never touched (`AlterReplicas` at epoch 0 is invalid).

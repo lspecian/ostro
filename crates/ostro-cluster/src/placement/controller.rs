@@ -34,12 +34,18 @@
 //!    promptly after a **rejoin**: when a partition's published ISR gains a member or the
 //!    Active member set changes, a *burst* starts [`BALANCE_SETTLE_MS`] later and runs on
 //!    every tick until no candidate is left. A partition whose balance handoff did not move
-//!    is retried only after [`BALANCE_RETRY_MS`] (a failing target is not hammered). The
-//!    first tick as meta leader only records the ISR (no burst); a rejoin seen by a later
-//!    tick, or the periodic pass, balances. Before the HA fix (2026-12) the balancer ran only
-//!    with a policy and moved one partition per 5 min, so failover leaders piled up on the
-//!    survivors (durable-bench: a later kill of the overloaded node re-sent every in-flight
-//!    effect it led).
+//!    is retried only after [`BALANCE_RETRY_MS`] (a failing target is not hammered). A
+//!    burst also starts, from the state, when a partition's preferred replica becomes
+//!    *available* (live, Active and in the published ISR) while it does not lead; on the
+//!    first tick as meta leader every available preferred replica counts as new. A leader
+//!    moved away from an available preferred replica (an explicit handoff) starts nothing:
+//!    the periodic pass balances it. Before rc.4 the first tick as meta leader only recorded
+//!    the ISR: a restarted meta leader rejoined every ISR within ~200 ms, before its
+//!    successor's first tick, so no expand was ever seen and its leaders stayed away until
+//!    the periodic pass (up to 5 min in a rolling restart). Before the HA fix (2026-12) the balancer ran only with a policy and
+//!    moved one partition per 5 min, so failover leaders piled up on the survivors
+//!    (durable-bench: a later kill of the overloaded node re-sent every in-flight effect it
+//!    led).
 //!
 //! # Move budget (rc.3)
 //!
@@ -464,6 +470,9 @@ struct Memory {
     isr_seen: BTreeMap<u16, Vec<u64>>,
     /// Active members at the previous tick (`None` until the first tick as meta leader).
     active_seen: Option<Vec<u64>>,
+    /// Partitions whose preferred replica was available at the previous tick
+    /// ([`preferred_available`]); empty until the first tick as meta leader.
+    available_seen: BTreeSet<u16>,
     /// When the pending rejoin burst was requested (ms); cleared once a pass finds no
     /// candidate.
     burst_since: Option<u64>,
@@ -501,6 +510,7 @@ impl Memory {
         self.balanced_at = None;
         self.isr_seen.clear();
         self.active_seen = None;
+        self.available_seen.clear();
         self.burst_since = None;
         self.balance_tried.clear();
         for node in std::mem::take(&mut self.leaders_published) {
@@ -765,24 +775,19 @@ impl Inner {
         self: &Arc<Self>,
         obs: &ClusterObs,
         parts: &[LeaderObs],
+        live: &BTreeSet<u64>,
         active: &[u64],
         reason: &'static str,
         force: bool,
         now: u64,
         actions: &mut Vec<Action>,
     ) {
-        let universe: BTreeSet<u64> = obs.members.iter().map(|(id, _)| *id).collect();
-        let live: BTreeSet<u64> = self
-            .live_set(&universe)
-            .into_iter()
-            .filter(|id| active.contains(id))
-            .collect();
         let (skip, slots) = {
             let mut mem = self.memory();
             if reason == "periodic" || force {
                 mem.balanced_at = Some(now);
             }
-            if leaders::decide(parts, &live, active.len()).is_none() {
+            if leaders::decide(parts, live, active.len()).is_none() {
                 // Balanced (as far as the live, in-ISR preferred replicas allow).
                 mem.burst_since = None;
                 return;
@@ -806,7 +811,7 @@ impl Inner {
         if slots == 0 {
             return;
         }
-        let moves = leaders::plan_moves(parts, &live, active.len(), &skip, slots);
+        let moves = leaders::plan_moves(parts, live, active.len(), &skip, slots);
         if moves.is_empty() {
             return;
         }
@@ -963,13 +968,30 @@ impl Inner {
         self.publish_leaders(&obs, &parts);
         let interval_ms =
             u64::try_from(self.cfg.leader_rebalance_interval.as_millis()).unwrap_or(u64::MAX);
+        let universe: BTreeSet<u64> = obs.members.iter().map(|(id, _)| *id).collect();
+        let live: BTreeSet<u64> = self
+            .live_set(&universe)
+            .into_iter()
+            .filter(|id| active.contains(id))
+            .collect();
+        let available = preferred_available(&parts, &live);
         let reason = {
             let mut mem = self.memory();
-            if mem.note_topology(&obs, &active) && mem.burst_since.is_none() {
+            let topology = mem.note_topology(&obs, &active);
+            // A preferred replica that became available while another replica leads (on the
+            // first tick as meta leader: any such one), wherever the rejoin was observed.
+            let back = parts.iter().any(|p| {
+                available.contains(&p.partition)
+                    && !mem.available_seen.contains(&p.partition)
+                    && p.leader != 0
+                    && p.replicas.first() != Some(&p.leader)
+            });
+            mem.available_seen = available;
+            if (topology || back) && mem.burst_since.is_none() {
                 mem.burst_since = Some(now);
                 tracing::info!(
                     settle_ms = BALANCE_SETTLE_MS,
-                    "ISR expand or membership change: leader balancing soon"
+                    "ISR expand, membership change or preferred replica back: leader balancing soon"
                 );
             }
             let since = *mem.balanced_at.get_or_insert(now);
@@ -989,11 +1011,34 @@ impl Inner {
         if let Some(reason) = reason
             && in_flight == 0
         {
-            self.balance(&obs, &parts, &active, reason, force, now, &mut actions);
+            self.balance(
+                &obs,
+                &parts,
+                &live,
+                &active,
+                reason,
+                force,
+                now,
+                &mut actions,
+            );
         }
         report.actions = actions;
         report
     }
+}
+
+/// Partitions whose preferred replica is available: in `live` (live and Active) and in the
+/// published ISR (with "does not lead", the candidate filter of [`leaders::decide`]).
+fn preferred_available(parts: &[LeaderObs], live: &BTreeSet<u64>) -> BTreeSet<u16> {
+    parts
+        .iter()
+        .filter(|p| {
+            p.replicas
+                .first()
+                .is_some_and(|pref| live.contains(pref) && p.isr.contains(pref))
+        })
+        .map(|p| p.partition)
+        .collect()
 }
 
 /// Targets for in-flight reassignments whose target names a member that is no longer

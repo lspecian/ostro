@@ -11,8 +11,8 @@
 mod support_placement;
 
 use ostro_cluster::placement::controller::{
-    Action, PlacementError, blocked_partitions, effective_policy, observe, request_reassign,
-    request_rebalance,
+    Action, BALANCE_SETTLE_MS, PlacementError, blocked_partitions, effective_policy, observe,
+    request_reassign, request_rebalance,
 };
 use ostro_meta::ext::{MEMBER_DRAINING, MEMBER_REMOVED, ReplicationPolicy, get_reassignment};
 use ostro_meta::{MetaCommand, PartitionAssignment};
@@ -146,7 +146,10 @@ async fn removed_dead_member_replicas_are_replaced_without_policy() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn static_cluster_without_policy_is_left_alone() {
-    // Unbalanced, but no policy and nothing draining: no move, no balancer.
+    // Unbalanced, but no policy and nothing draining: no replica move. Only the leader
+    // balancer acts: rc.4 starts a burst on the first tick as meta leader because 11, the
+    // in-ISR preferred replica of every partition, leads none, so the leaders return to 11
+    // (before rc.4 they stayed on 12 until the periodic pass).
     let placed = vec![
         assignment(0, 12, &[11, 12], &[11, 12], 1),
         assignment(1, 12, &[11, 12], &[11, 12], 1),
@@ -158,9 +161,26 @@ async fn static_cluster_without_policy_is_left_alone() {
     for _ in 0..10 {
         reports.extend(bed.round(false).await);
     }
-    assert!(reports.iter().all(|r| r.actions.is_empty()), "{reports:?}");
+    assert!(
+        reports
+            .iter()
+            .flat_map(|r| r.actions.iter())
+            .all(|a| matches!(
+                a,
+                Action::HandOff {
+                    to: 11,
+                    balance: true,
+                    ..
+                }
+            )),
+        "only balancer handoffs to the preferred replica: {reports:?}"
+    );
+    bed.drive_until("leaders back on the preferred replica", |parts| {
+        parts.iter().all(|a| a.leader == 11)
+    })
+    .await;
     for (a, b) in bed.partitions().await.iter().zip(&placed) {
-        assert_eq!((&a.replicas, a.leader), (&b.replicas, b.leader));
+        assert_eq!(a.replicas, b.replicas);
     }
     bed.stop().await;
 }
@@ -333,29 +353,47 @@ async fn balancer_moves_up_to_max_concurrent_preferred_leaders_per_pass() {
     ];
     let mut bed = Bed::new(&[11, 12, 13, 14], placed, Some(2), None).await;
     bed.lagging.lock().unwrap().insert(14);
-    // Not due without a trigger, a rejoin or the periodic interval (the first tick as meta
-    // leader only records the ISR).
-    for _ in 0..3 {
-        let r = bed.round(false).await;
-        assert!(r.iter().all(|r| r.actions.is_empty()), "{r:?}");
-    }
+    // rc.4: the first tick as meta leader sees three candidates (in-ISR preferred replicas
+    // that do not lead) and starts a burst, due BALANCE_SETTLE_MS later (a round advances
+    // the clock by 500 ms). Before rc.4 nothing was due here without a trigger, a rejoin or
+    // the periodic interval.
+    let start = ostro_partition::Clock::now_ms(bed.clock.as_ref());
     let mut moved = Vec::new();
-    // A forced pass (rebalance trigger): up to max_concurrent_moves (2) handoffs at once.
-    let r = bed.round(true).await;
-    assert_eq!(alter_replicas_in(&r), 0, "balanced: no replica move {r:?}");
-    let m = balance_moves(&r);
-    assert_eq!(m, vec![(0, 11), (1, 12)], "two moves in one pass: {r:?}");
-    moved.extend(m);
+    let mut first_pass = true;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while moved.len() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "burst never finished: {moved:?}"
+        );
+        let at = ostro_partition::Clock::now_ms(bed.clock.as_ref());
+        let r = bed.round(false).await;
+        assert_eq!(alter_replicas_in(&r), 0, "balanced: no replica move {r:?}");
+        let m = balance_moves(&r);
+        if m.is_empty() {
+            continue;
+        }
+        if first_pass {
+            assert!(
+                at - start >= BALANCE_SETTLE_MS,
+                "burst before the settle delay ({} ms): {r:?}",
+                at - start
+            );
+            // Up to max_concurrent_moves (2) handoffs in one pass.
+            assert_eq!(m, vec![(0, 11), (1, 12)], "two moves in one pass: {r:?}");
+            first_pass = false;
+        } else {
+            assert!(
+                m.len() <= 2,
+                "more than max_concurrent_moves in a pass: {r:?}"
+            );
+        }
+        moved.extend(m);
+    }
     bed.drive_until("the balancer's handoffs applied", |parts| {
-        parts[0].leader == 11 && parts[1].leader == 12
+        parts[0].leader == 11 && parts[1].leader == 12 && parts[2].leader == 13
     })
     .await;
-    let r = bed.round(true).await;
-    let m = balance_moves(&r);
-    assert_eq!(m, vec![(2, 13)], "{r:?}");
-    moved.extend(m);
-    bed.drive_until("the last handoff applied", |parts| parts[2].leader == 13)
-        .await;
     moved.sort_unstable();
     assert_eq!(
         moved,
@@ -367,6 +405,22 @@ async fn balancer_moves_up_to_max_concurrent_preferred_leaders_per_pass() {
     for a in bed.partitions().await.iter().take(3) {
         assert_eq!(a.leader, a.replicas[0], "{a:?}");
     }
+    // A leader moved away from an available preferred replica (an explicit handoff) starts
+    // no burst: only the trigger or the periodic pass balances it.
+    let mut p0 = bed.part(0).await;
+    p0.leader = 12;
+    p0.epoch += 1;
+    bed.put_partition(p0).await;
+    for _ in 0..12 {
+        let r = bed.round(false).await;
+        assert!(
+            balance_moves(&r).is_empty(),
+            "no burst after a handoff: {r:?}"
+        );
+    }
+    assert_eq!(bed.part(0).await.leader, 12);
+    let r = bed.round(true).await;
+    assert_eq!(balance_moves(&r), vec![(0, 11)], "{r:?}");
     bed.stop().await;
 }
 
