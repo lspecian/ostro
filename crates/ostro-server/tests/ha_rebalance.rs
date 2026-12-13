@@ -293,12 +293,20 @@ async fn handoff_with_effects_in_flight(drain: Option<Duration>) -> usize {
     let results = set.join_all().await;
     println!("handoffs took {:?}: {results:?}", started.elapsed());
     for (p, leader, to, r) in &results {
+        let Ok(ostro_cluster::contracts::HandoffOutcome::Moved { new_epoch }) = r else {
+            panic!("partition {p} {leader} -> {to}: {r:?}");
+        };
+        // `Moved` = the election applied on the old leader's node; node 1's metadata view
+        // (read below) applies it asynchronously (a 2-of-3 commit need not include it).
         assert!(
-            matches!(
-                r,
-                Ok(ostro_cluster::contracts::HandoffOutcome::Moved { .. })
-            ),
-            "partition {p} {leader} -> {to}: {r:?}"
+            eventually(Duration::from_secs(10), || {
+                assignments(&hs[0])
+                    .iter()
+                    .any(|a| a.0 == *p && a.1 >= new_epoch.0)
+            })
+            .await,
+            "node 1 never applied partition {p}'s election at {new_epoch:?}: {:?}",
+            assignments(&hs[0])
         );
     }
     for (p, _, leader, _, _) in assignments(&hs[0]) {
