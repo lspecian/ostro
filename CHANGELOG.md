@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.4 (release candidate, pre-release)
 
 ### Performance
 - HA mass release: an activation no longer holds its executor slot while it waits for a
