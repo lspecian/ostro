@@ -5,7 +5,8 @@
 //!   `Propose` runs a forwarded proposal on this node (the leader; a follower answers
 //!   `not_leader` with the leader hint); `ReportSuspect` hands the report to a
 //!   [`SuspectSink`]. Callers are authorized by node identity only
-//!   (`authz::require_node`) and must be metadata voters.
+//!   (`authz::require_node`) and must be metadata voters (but see *Lagging members* below
+//!   for `Raft`).
 //! - [`PeerOutbox`]: the driver [`Outbox`]. One bounded queue and one sender task per
 //!   peer; `send` never blocks the driver thread. A failed stream reports
 //!   `report_unreachable` (and `report_snapshot_failed` when it carried a snapshot) and
@@ -22,6 +23,20 @@
 //! one `MsgSnapshot`; callers are authorized as the static voters **or** any member of the
 //! current Raft configuration (voters, learners, outgoing voters); and
 //! [`RaftSlot::meta_lease_anchor`] exposes the metadata lease anchor (D-P13-15).
+//!
+//! **Lagging members** (rc.4 P13 gate, seed 1920): a member whose log stopped short of the
+//! conf change that added a joiner knows neither the joiner as a member nor its address.
+//! When that joiner then leads (a voter swap plus a leadership transfer), the old gate
+//! refused the leader's stream with `PERMISSION_DENIED` and the member could never apply
+//! the entries that would admit it: its metadata froze for good (liveness kept shrinking
+//! it out of every ISR, the partition leaders kept re-adding it). So `Raft` accepts a
+//! stream from any node of this cluster, and from a node outside the local configuration
+//! steps only leader-to-follower traffic (`MsgAppend`, `MsgHeartbeat`, `MsgSnapshot`;
+//! raft's term checks reject a stale one). Every stream announces the sender's cluster
+//! address in the [`CLUSTER_ADDR_HEADER`] header, and a receiver with no address for the
+//! sender records it ([`MetaPeerService::with_address_book`]) so its responses reach the
+//! leader before its own log names the leader's Member record. `Propose` keeps the strict
+//! gate.
 //!
 //! The driver's [`RaftHandle`] exists only once the metadata group started, while the
 //! service must already be serving (peers' messages elect the leader), so both reach it
@@ -50,6 +65,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::service::interceptor::InterceptedService;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::address_book::AddressBook;
 use crate::authz::require_node;
 use crate::liveness::SuspectSink;
 use crate::transport::ClusterTransport;
@@ -59,6 +75,10 @@ use crate::transport::tcp::PeerIdentity;
 /// batch may carry a whole metadata snapshot (`MsgSnapshot`). 256 MiB since 13-05
 /// (`[cluster] meta_max_message_bytes`, D-P13-26; was 64 MiB).
 pub const DEFAULT_META_MAX_MESSAGE: usize = 256 * 1024 * 1024;
+
+/// Request header of a `MetaPeer.Raft` stream: the sender's cluster listener address
+/// (module docs, *Lagging members*).
+pub const CLUSTER_ADDR_HEADER: &str = "x-ostro-cluster-addr";
 
 /// Gauge: bytes of the last metadata snapshot handed to a peer stream.
 pub const META_SNAPSHOT_BYTES_GAUGE: &str = "ostro_cluster_meta_snapshot_bytes";
@@ -118,6 +138,7 @@ impl std::fmt::Debug for MetaPeerService {
             .field("node_id", &self.node_id)
             .field("voters", &self.voters)
             .field("bound", &self.raft.get().is_some())
+            .field("address_book", &self.book.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -136,6 +157,8 @@ pub struct MetaPeerService {
     voters: Vec<u64>,
     raft: RaftSlot,
     suspects: Arc<dyn SuspectSink>,
+    /// Records the advertised address of a stream sender this node has none for.
+    book: Option<Arc<AddressBook>>,
 }
 
 impl MetaPeerService {
@@ -151,7 +174,17 @@ impl MetaPeerService {
             voters,
             raft,
             suspects,
+            book: None,
         }
+    }
+
+    /// Record the [`CLUSTER_ADDR_HEADER`] of a `Raft` stream from a node `book` has no
+    /// address for (module docs, *Lagging members*). Without a book (an in-memory
+    /// transport) the header is ignored.
+    #[must_use]
+    pub fn with_address_book(mut self, book: Arc<AddressBook>) -> Self {
+        self.book = Some(book);
+        self
     }
 
     /// The tonic server: `identity` annotates callers (use
@@ -174,14 +207,7 @@ impl MetaPeerService {
     /// Raft configuration (a learner added after start, an outgoing voter).
     fn voter<T>(&self, req: &Request<T>) -> Result<u64, Status> {
         let peer = require_node(req)?;
-        let member = self.raft.get().is_some_and(|raft| {
-            let s = raft.status();
-            s.voters.contains(&peer)
-                || s.learners.contains(&peer)
-                || s.voters_outgoing.contains(&peer)
-                || s.learners_next.contains(&peer)
-        });
-        if !self.voters.contains(&peer) && !member {
+        if !self.is_peer(peer) {
             return Err(Status::permission_denied(format!(
                 "node {peer} is not a metadata peer of node {} (voters {:?})",
                 self.node_id, self.voters
@@ -189,6 +215,40 @@ impl MetaPeerService {
         }
         Ok(peer)
     }
+
+    /// `peer` is a static voter or a member of the current Raft configuration.
+    fn is_peer(&self, peer: u64) -> bool {
+        self.voters.contains(&peer)
+            || self.raft.get().is_some_and(|raft| {
+                let s = raft.status();
+                s.voters.contains(&peer)
+                    || s.learners.contains(&peer)
+                    || s.voters_outgoing.contains(&peer)
+                    || s.learners_next.contains(&peer)
+            })
+    }
+
+    /// Record `peer`'s advertised address when the book has none (module docs).
+    fn learn_address(&self, peer: u64, advertised: Option<&str>) {
+        let (Some(book), Some(addr)) = (&self.book, advertised) else {
+            return;
+        };
+        if book.get(peer).is_none() && book.upsert(peer, addr.to_owned(), None) {
+            tracing::info!(
+                peer,
+                addr,
+                "metadata peer address learned from its raft stream (not yet in this node's metadata)"
+            );
+        }
+    }
+}
+
+/// Raft messages a leader sends a follower: the only ones stepped from a node outside the
+/// local configuration (module docs, *Lagging members*).
+fn is_leader_traffic(m: &Message) -> bool {
+    m.msg_type == MessageType::MsgAppend as i32
+        || m.msg_type == MessageType::MsgHeartbeat as i32
+        || m.msg_type == MessageType::MsgSnapshot as i32
 }
 
 fn not_leader(hint: Option<u64>) -> ProposeResponse {
@@ -202,11 +262,29 @@ fn not_leader(hint: Option<u64>) -> ProposeResponse {
 #[tonic::async_trait]
 impl MetaPeer for MetaPeerService {
     async fn raft(&self, req: Request<Streaming<RaftBatch>>) -> Result<Response<RaftAck>, Status> {
-        let peer = self.voter(&req)?;
+        // Any node of this cluster (module docs, *Lagging members*); membership is checked
+        // per batch below.
+        let peer = require_node(&req)?;
         if peer == self.node_id {
             return Err(Status::permission_denied(format!(
                 "node {peer} may not send raft messages to itself"
             )));
+        }
+        let advertised = req
+            .metadata()
+            .get(CLUSTER_ADDR_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned);
+        self.learn_address(peer, advertised.as_deref());
+        let mut member = self.is_peer(peer);
+        if !member {
+            tracing::info!(
+                peer,
+                "metadata raft stream from a node outside this node's configuration: \
+                 stepping its leader messages only"
+            );
         }
         let mut stream = req.into_inner();
         // Ends the stream once the local driver stopped, so the peer's outbox notices,
@@ -237,6 +315,9 @@ impl MetaPeer for MetaPeerService {
             }
             // Not started yet: drop (raft retransmits once the group runs).
             let raft = self.raft.get();
+            if !member {
+                member = self.is_peer(peer);
+            }
             for bytes in batch.messages {
                 let msg = Message::decode(bytes.as_slice())
                     .map_err(|e| Status::invalid_argument(format!("raft message: {e}")))?;
@@ -245,6 +326,14 @@ impl MetaPeer for MetaPeerService {
                         "raft message {} -> {} on a connection from node {peer} to node {}",
                         msg.from, msg.to, self.node_id
                     )));
+                }
+                if !member && !is_leader_traffic(&msg) {
+                    tracing::debug!(
+                        peer,
+                        msg_type = msg.msg_type,
+                        "raft message from a non-member dropped"
+                    );
+                    continue;
                 }
                 if let Some(raft) = raft {
                     raft.step(msg);
@@ -396,6 +485,8 @@ struct Shared {
     /// Runtime for the sender tasks of peers added on the fly (13-05); `send` runs on the
     /// driver thread, outside any runtime.
     runtime: Option<tokio::runtime::Handle>,
+    /// This node's cluster address, sent as [`CLUSTER_ADDR_HEADER`] on every stream.
+    advertise: Mutex<Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>>,
 }
 
 impl Shared {
@@ -445,6 +536,7 @@ impl PeerOutbox {
             transport,
             cfg,
             runtime: tokio::runtime::Handle::try_current().ok(),
+            advertise: Mutex::new(None),
         });
         let mut map = HashMap::new();
         let mut tasks = Vec::new();
@@ -465,6 +557,28 @@ impl PeerOutbox {
             peers: map,
             tasks,
         }
+    }
+
+    /// Announce `addr` (this node's cluster listener address) as [`CLUSTER_ADDR_HEADER`] on
+    /// every stream opened from now on, so a peer whose metadata does not know this node
+    /// yet can answer it (module docs, *Lagging members*). An address that is not a valid
+    /// header value is ignored.
+    #[must_use]
+    pub fn with_advertise(self, addr: &str) -> Self {
+        match addr.parse() {
+            Ok(v) => {
+                *self
+                    .shared
+                    .advertise
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(v)
+            }
+            Err(_) => tracing::warn!(
+                addr,
+                "cluster address is not a valid header value; not announced"
+            ),
+        }
+        self
     }
 
     /// Messages dropped so far because `peer`'s queue was full.
@@ -552,9 +666,16 @@ async fn run_peer(shared: Arc<Shared>, peer: u64, q: Arc<PeerQueue>) {
                     .max_encoding_message_size(cfg.max_message)
                     .max_decoding_message_size(cfg.max_message);
                 let (tx, rx) = mpsc::channel::<RaftBatch>(8);
-                let mut call = AbortOnDrop(tokio::spawn(async move {
-                    client.raft(ReceiverStream::new(rx)).await
-                }));
+                let mut req = Request::new(ReceiverStream::new(rx));
+                if let Some(v) = shared
+                    .advertise
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    req.metadata_mut().insert(CLUSTER_ADDR_HEADER, v);
+                }
+                let mut call = AbortOnDrop(tokio::spawn(async move { client.raft(req).await }));
                 pump(&shared, &q, tx, &mut call.0, &mut snapshot_sent).await
             }
         };

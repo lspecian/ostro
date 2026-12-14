@@ -3,7 +3,8 @@
 //! - three `MetaHandle`s on loopback elect a leader, forward a follower's proposal through
 //!   `MetaPeer.Propose`, survive the leader's stop and converge after its restart;
 //! - `MetaPeer` authorizes by node identity only: worker certificates, other clusters'
-//!   node certificates, non-members and spoofed batch senders are refused;
+//!   node certificates and spoofed batch senders are refused; a non-member may not propose
+//!   (its raft stream is accepted, leader messages only, since rc.4);
 //! - a single node with zero peers serves `Propose` locally.
 
 mod support_meta;
@@ -137,11 +138,14 @@ async fn meta_peer_authorizes_by_node_identity_only() {
     assert!(denied(&p.clone().unwrap_err()), "{p:?}");
     assert!(denied(&r.unwrap_err()), "{r:?}");
 
-    // A node of this cluster that is not a metadata voter.
+    // A node of this cluster that is not a metadata voter: it may not propose, but its raft
+    // stream is accepted (only its leader messages are stepped): a member whose log
+    // predates a joiner must still hear that joiner once it leads (rc.4 P13 gate,
+    // `meta_lagging_member.rs`).
     let (p, r) = probe(c.ca.node(9), target, addr, 9).await;
     eprintln!("non-member node: propose {p:?}, raft {r:?}");
     assert_eq!(p, Err(Code::PermissionDenied));
-    assert_eq!(r, Err(Code::PermissionDenied));
+    assert_eq!(r, Ok(()));
 
     // A voter claiming to send another voter's raft batch.
     let spoofer = if target == 2 { 3 } else { 2 };

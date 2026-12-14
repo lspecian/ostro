@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Fixes
+- A cluster member whose metadata log stopped short of a join no longer freezes when the
+  joiner becomes metadata leader (a voter swap plus a leadership transfer, e.g. a rolling
+  restart right after a join). It refused the new leader's raft stream (not in its view of the
+  configuration) and had no address for it, so it never caught up; liveness then kept
+  shrinking it out of every ISR while the partition leaders re-added it (P13 gate, seed 1920).
+  `MetaPeer.Raft` now accepts a stream from any authenticated node of the cluster and, from a
+  node outside the local configuration, steps only leader-to-follower messages (append,
+  heartbeat, snapshot); `Propose` stays restricted to members. Each stream carries the
+  sender's cluster address (`x-ostro-cluster-addr`), recorded when the receiver has none.
 - Leader handoff (balancer, controlled shutdown) decides its `ElectLeader` after a metadata
   read barrier, from the ISR the metadata group published at that point. It used the local
   view of the catch-up, which can miss an `AlterIsr` already ordered before it (the failover

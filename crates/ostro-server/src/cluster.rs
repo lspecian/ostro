@@ -646,15 +646,21 @@ impl ClusterServices {
             identity.clone(),
             limit,
         ))
-        .add_service(
-            MetaPeerService::new(
+        .add_service({
+            let svc = MetaPeerService::new(
                 node_id,
                 voters.clone(),
                 slot.clone(),
                 Arc::new(liveness.clone()),
-            )
-            .into_server(identity.clone(), meta_max_message),
-        )
+            );
+            // A lagging member learns a new leader's address from its raft stream
+            // (`meta_peer` module docs, *Lagging members*).
+            match &book {
+                Some(b) => svc.with_address_book(Arc::clone(b)),
+                None => svc,
+            }
+            .into_server(identity.clone(), meta_max_message)
+        })
         .add_service(execute.clone());
         // Phase 13 (13-02): unknown services fall through to the late-bound Phase 13 set.
         let routes = Routes::from(
@@ -730,6 +736,17 @@ impl ClusterServices {
                 ..OutboxConfig::default()
             },
         );
+        // Announce this node's cluster address on its raft streams, so a member whose
+        // metadata predates this node can still answer it (`meta_peer`, *Lagging members*):
+        // the configured advertise address, else a bound listener that is not a wildcard.
+        let announced =
+            p13::promote::advertise_of(None, &cfg.cluster.advertise, listener_addr.port()).or_else(
+                || (!listener_addr.ip().is_unspecified()).then(|| listener_addr.to_string()),
+            );
+        let outbox = match announced {
+            Some(a) if is_tcp => outbox.with_advertise(&a),
+            _ => outbox,
+        };
         let start = MetaStart {
             node_id,
             voters: voters.clone(),
