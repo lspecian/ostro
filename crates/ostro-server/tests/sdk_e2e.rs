@@ -93,6 +93,19 @@ async fn wait_terminal(s: &TestServer, id: &str) -> Value {
             b["status"].as_str(),
             Some("completed" | "failed" | "cancelled")
         ) {
+            // The job record is pushed after the activation returns, which can be just
+            // after the terminal commit is visible: wait for the final attempt's record.
+            // (Only a completion is always the result of an activation.)
+            if b["status"] == "completed" {
+                let n = b["attempt"].as_u64().expect("attempt");
+                let rid = run_id(id);
+                while !s.jobs_of(&rid).iter().any(|j| {
+                    u64::from(j.token.n) == n && j.outcome == ostro_partition::ExecOutcome::Released
+                }) {
+                    assert!(t0.elapsed() < LIMIT, "no final job record for {id}");
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }
             return b;
         }
         assert!(t0.elapsed() < LIMIT, "run {id} not terminal: {b}");
