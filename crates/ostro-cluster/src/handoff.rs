@@ -27,7 +27,10 @@
 //! 4. **Catch-up:** wait until the local log is fully durable and `to`'s durable LEO (the
 //!    leader's follower progress) reached the log end, bounded by `handoff_catchup_timeout`.
 //!    The assignment is re-read on every check: a changed term or `to` leaving the ISR aborts.
-//! 5. Failpoint `handoff::before_elect`, then propose
+//! 5. **Read barrier** (rc.5): a metadata read barrier, then the assignment is read and
+//!    checked again (step 1's checks); the election is decided from that view, so it never
+//!    names an ISR an earlier-ordered `AlterIsr` (the failover controller's shrink) already
+//!    replaced. Failpoint `handoff::before_elect`, then propose
 //!    `ElectLeader{epoch + 1, leader: to, isr: published ISR unchanged, expected_isr_version}`
 //!    (meta apply re-checks `to ∈ ISR` and the CAS). The target leads only at an epoch above
 //!    its log's latest (12-14): if not, its role driver requests a fresh term itself, which
@@ -129,6 +132,9 @@ pub trait HandoffMeta: Send + Sync {
     fn assignment(&self, partition: u16) -> Option<PartitionAssignment>;
     /// Propose `cmd` and wait for its result.
     fn propose(&self, cmd: MetaCommand) -> BoxFuture<'_, Result<MetaResult, String>>;
+    /// Wait until the local view holds every entry the metadata group committed (or
+    /// accepted for commit) before the call ([`crate::controller::read_barrier`]).
+    fn read_barrier(&self) -> BoxFuture<'_, Result<(), String>>;
 }
 
 impl HandoffMeta for MetaHandle {
@@ -144,6 +150,14 @@ impl HandoffMeta for MetaHandle {
     fn propose(&self, cmd: MetaCommand) -> BoxFuture<'_, Result<MetaResult, String>> {
         Box::pin(async move {
             MetaHandle::propose(self, cmd)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn read_barrier(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            crate::controller::read_barrier(self)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -304,7 +318,10 @@ impl LocalHandoff {
             return Ok(abort(guard, p, to, &reason));
         }
         guard.freeze_appends();
-        let a = match self.catch_up(p, to, epoch, log.as_ref()).await {
+        if let Err(reason) = self.catch_up(p, to, epoch, log.as_ref()).await {
+            return Ok(abort(guard, p, to, &reason));
+        }
+        let a = match self.fresh_assignment(p, to, epoch).await {
             Ok(a) => a,
             Err(reason) => return Ok(abort(guard, p, to, &reason)),
         };
@@ -374,6 +391,49 @@ impl LocalHandoff {
         }
     }
 
+    /// Step 5a: the assignment the election is decided from, read after a metadata read
+    /// barrier and checked again (leader and epoch unchanged, `to` still in the ISR).
+    ///
+    /// The catch-up's view is the local applied state, which can miss an ISR change the
+    /// metadata group already ordered before this proposal: the failover controller's
+    /// `AlterIsr` shrinking a node its liveness just confirmed dead, proposed on the meta
+    /// leader while this handoff was catching up (the meta group may also be slow to
+    /// commit it). An `ElectLeader` decided from that view names an ISR that is no longer
+    /// published when it is ordered; apply rejects it on the CAS, but it is still a
+    /// proposal from a non-published ISR (oracle `election`, P12 gate rc.4 shards 2 and 6).
+    /// The barrier orders this decision after every entry accepted before it, as
+    /// [`crate::controller::request_fresh_term`] does (12-16).
+    async fn fresh_assignment(
+        &self,
+        p: PartitionId,
+        to: u64,
+        epoch: Epoch,
+    ) -> Result<PartitionAssignment, String> {
+        match tokio::time::timeout(ELECT_TIMEOUT, self.meta.read_barrier()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("meta read barrier: {e}")),
+            Err(_) => {
+                return Err(format!(
+                    "meta read barrier: no answer within {ELECT_TIMEOUT:?}"
+                ));
+            }
+        }
+        let me = self.meta.node_id();
+        let Some(a) = self.meta.assignment(p.0) else {
+            return Err("the partition assignment disappeared".to_string());
+        };
+        if a.leader != me || a.epoch != epoch.0 {
+            return Err(format!(
+                "the assignment moved (leader {} epoch {})",
+                a.leader, a.epoch
+            ));
+        }
+        if !a.isr.contains(&to) {
+            return Err(format!("target {to} left the ISR {:?}", a.isr));
+        }
+        Ok(a)
+    }
+
     /// Step 2, effect drain: wait until no effect task of `p` is live here, bounded by
     /// `effect_drain`. `Err` (abort) only when the assignment moved meanwhile; the bound
     /// passing is not an error (the remaining effects follow the at-least-once path).
@@ -423,8 +483,8 @@ impl LocalHandoff {
         Ok(())
     }
 
-    /// Wait until the log is fully durable and `to` reached its end. Returns the assignment
-    /// read last (its ISR and CAS token go into the election).
+    /// Wait until the log is fully durable and `to` reached its end (the election is
+    /// decided from [`Self::fresh_assignment`] afterwards). Returns the assignment read last.
     async fn catch_up(
         &self,
         p: PartitionId,

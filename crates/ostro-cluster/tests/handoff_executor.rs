@@ -90,6 +90,12 @@ struct Meta {
     answer: Mutex<Option<MetaResult>>,
     /// `propose` never answers (metadata group without a leader).
     hang: std::sync::atomic::AtomicBool,
+    /// An `AlterIsr` the metadata group ordered but this node has not applied yet (the
+    /// failover controller's shrink in flight): applied before the next read barrier or
+    /// proposal (Raft orders it first).
+    ordered_isr: Mutex<Option<Vec<u64>>>,
+    /// Read barriers served.
+    barriers: std::sync::atomic::AtomicUsize,
 }
 
 impl Meta {
@@ -108,6 +114,8 @@ impl Meta {
             proposals: Mutex::new(Vec::new()),
             answer: Mutex::new(None),
             hang: std::sync::atomic::AtomicBool::new(false),
+            ordered_isr: Mutex::new(None),
+            barriers: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -129,6 +137,10 @@ impl HandoffMeta for Meta {
     }
 
     fn propose(&self, cmd: MetaCommand) -> BoxFuture<'_, Result<MetaResult, String>> {
+        // An entry ordered earlier applies first.
+        if let Some(isr) = lock(&self.ordered_isr).take() {
+            self.set_isr(&isr);
+        }
         lock(&self.proposals).push(cmd.clone());
         let scripted = lock(&self.answer).take();
         let hang = self.hang.load(std::sync::atomic::Ordering::SeqCst);
@@ -166,6 +178,15 @@ impl HandoffMeta for Meta {
                 version: u64::from(epoch),
             })
         })
+    }
+
+    fn read_barrier(&self) -> BoxFuture<'_, Result<(), String>> {
+        self.barriers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(isr) = lock(&self.ordered_isr).take() {
+            self.set_isr(&isr);
+        }
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -495,6 +516,64 @@ async fn target_leaving_the_isr_aborts() {
     assert!(aborted(&out).contains("left the ISR"), "{out:?}");
     assert_eq!(control.events().last().map(String::as_str), Some("abort"));
     assert!(lock(&meta.proposals).is_empty());
+}
+
+/// P12 gate rc.4 (shards 2 and 6): the failover controller's `AlterIsr` shrinking a node its
+/// liveness just confirmed dead was ordered by the metadata group but not yet applied here
+/// when the catch-up finished. The election must be decided after it (read barrier), never
+/// from the replaced ISR: here the shrink removes the target, so nothing is proposed.
+#[tokio::test]
+async fn an_isr_shrink_ordered_before_the_election_removing_the_target_aborts_unproposed() {
+    let control = Arc::new(Control::default());
+    let meta = Meta::new(ME, 5, &[1, 2, 3]);
+    *lock(&meta.ordered_isr) = Some(vec![1, 3]);
+    let log = Log::new(40, &[(2, 40), (3, 40)]);
+    let ex = executor(&control, &meta, &log, 2_000);
+    let out = ex.execute(P, 2, Epoch(5)).await.expect("answered");
+    assert!(
+        aborted(&out).contains("target 2 left the ISR [1, 3]"),
+        "{out:?}"
+    );
+    assert_eq!(control.events().last().map(String::as_str), Some("abort"));
+    assert!(
+        lock(&meta.proposals).is_empty(),
+        "no ElectLeader from the replaced ISR: {:?}",
+        lock(&meta.proposals)
+    );
+}
+
+/// The same race when the shrink removes a third replica (shard 6): the election carries the
+/// ISR and CAS token published after the shrink, and applies.
+#[tokio::test]
+async fn an_isr_shrink_ordered_before_the_election_is_what_the_election_carries() {
+    let control = Arc::new(Control::default());
+    let meta = Meta::new(ME, 5, &[1, 2, 3]);
+    *lock(&meta.ordered_isr) = Some(vec![1, 2]);
+    let log = Log::new(40, &[(2, 40), (3, 40)]);
+    let ex = executor(&control, &meta, &log, 2_000);
+    let out = ex.execute(P, 2, Epoch(5)).await.expect("handoff");
+    assert_eq!(
+        out,
+        HandoffOutcome::Moved {
+            new_epoch: Epoch(6)
+        }
+    );
+    assert_eq!(meta.barriers.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let props = lock(&meta.proposals).clone();
+    assert_eq!(props.len(), 1, "{props:?}");
+    match &props[0] {
+        MetaCommand::ElectLeader {
+            leader,
+            isr,
+            expected_isr_version,
+            ..
+        } => {
+            assert_eq!(*leader, 2);
+            assert_eq!(isr, &vec![1, 2], "the ISR published after the shrink");
+            assert_eq!(*expected_isr_version, 12, "the shrink's CAS token");
+        }
+        other => panic!("unexpected proposal {other:?}"),
+    }
 }
 
 #[tokio::test]

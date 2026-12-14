@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+- Leader handoff (balancer, controlled shutdown) decides its `ElectLeader` after a metadata
+  read barrier, from the ISR the metadata group published at that point. It used the local
+  view of the catch-up, which can miss an `AlterIsr` already ordered before it (the failover
+  controller removing a node its liveness just confirmed dead, often right after a metadata
+  leader change, when rc.4's first-tick balancing burst runs). Such an election named an ISR
+  that was no longer published; apply rejected it (`StaleVersion`), so nothing unsafe took
+  effect, but it was a proposal from a non-published ISR (P12 gate, oracle `election`). The
+  handoff now aborts unproposed when the target left the ISR, and costs one metadata round
+  trip more while appends are frozen.
+
 ## 1.0.0-rc.4 (release candidate, pre-release)
 
 ### Performance
