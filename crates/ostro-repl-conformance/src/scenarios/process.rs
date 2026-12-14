@@ -334,8 +334,8 @@ pub mod tools {
     use crate::harness::process::ProcCluster;
     use crate::harness::{ApiClient, ClusterHarness, DataDirView};
     use crate::oracle::disk::{LogScan, acked_on_disk_copies, scan_partition};
-    use crate::oracle::{election, la_rule, replica};
-    use crate::scenarios::{ScenarioFailure, ScenarioResult};
+    use crate::oracle::{election, replica};
+    use crate::scenarios::{ScenarioFailure, ScenarioResult, la_rule_settled};
 
     /// Bound on one acknowledged append on a healthy partition.
     pub const ACK_T: Duration = Duration::from_secs(15);
@@ -1027,18 +1027,12 @@ pub mod tools {
         let views: Vec<DataDirView> = c.node_ids().iter().map(|n| c.node_disk(*n)).collect();
         let count = PartitionCount::new(c.spec().partitions).expect("partitions > 0");
         acked_on_disk_copies(&views, acks, c.spec().min_insync, count).into_result()?;
-        let dump = best_dump(c);
         // Every node compacts its meta log into a snapshot every 10,000 entries, so the LA
         // rule continues from the snapshot state (13-18) and lists every failing log
         // (user-approved 2026-12-08: the seed-1741 10k campaign's la_rule failure was the
-        // compaction-unaware `la_rule::check` here).
-        la_rule::check_all_from(
-            &views,
-            c.spec().partitions,
-            &dump.snapshot_state,
-            &dump.entries,
-        )
-        .into_result()?;
+        // compaction-unaware `la_rule::check` here). The meta log is re-read while the rule
+        // fails (user-approved 2026-12-14, see `la_rule_settled`).
+        let dump = la_rule_settled(&views, c.spec().partitions, || best_dump(c)).await?;
         election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
     }
 }

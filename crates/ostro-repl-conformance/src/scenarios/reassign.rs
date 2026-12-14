@@ -41,13 +41,13 @@ use super::placement::support::{
     ACK_T, append_acked, blackhole, clear, deploy, fail, published, published_all, read_dump,
     settle, wait_meta_leader,
 };
-use super::{Scenario, ScenarioFailure, ScenarioResult, Tier};
+use super::{Scenario, ScenarioFailure, ScenarioResult, Tier, la_rule_settled};
 use crate::harness::fault::RpcKind;
 use crate::harness::inproc::{Ack, InProcCluster, TERMINAL, TEST_WORKFLOW};
 use crate::harness::p13::{NodeOpts, P13Harness};
 use crate::harness::{ApiClient, ClusterHarness, ClusterSpec, DataDirView};
 use crate::oracle::disk::{acked_on_disk_with, scan_partition};
-use crate::oracle::{election, la_rule, replica};
+use crate::oracle::{election, replica};
 
 const DEADLINE: Duration = Duration::from_secs(420);
 /// Bound on one reassignment converging.
@@ -321,16 +321,9 @@ pub(super) async fn reassign_oracles(c: &InProcCluster, acks: &[Ack]) -> Scenari
     };
     acked_on_disk_with(&views, acks, c.spec().min_insync, in_state).into_result()?;
     let leader = wait_meta_leader(c).await?;
-    let dump = read_dump(c, leader);
     // 13-18: the audits continue from the snapshot state when the log was compacted
     // (13-09 note): `la_rule::check_from`, `election::isr_only_from`.
-    la_rule::check_all_from(
-        &views,
-        c.spec().partitions,
-        &dump.snapshot_state,
-        &dump.entries,
-    )
-    .into_result()?;
+    let dump = la_rule_settled(&views, c.spec().partitions, || read_dump(c, leader)).await?;
     election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
 }
 

@@ -13,6 +13,14 @@
   handoff now aborts unproposed when the target left the ISR, and costs one metadata round
   trip more while appends are frozen.
 
+### Testing
+- The conformance campaigns' end-of-run `la_rule` check no longer reports a false failure when
+  a normal leader handoff commits between its two reads (meta log first, partition logs
+  second; P12 rc.4 gate, a fresh `LeaderAnnounced` looked unbacked). When the check fails it
+  re-reads the meta log and re-runs every 500 ms for up to 10 s, and reports the last failure
+  if it never passes. The meta log only grows, so an announcement with no committed election
+  still fails; the rule itself is unchanged.
+
 ## 1.0.0-rc.4 (release candidate, pre-release)
 
 ### Performance

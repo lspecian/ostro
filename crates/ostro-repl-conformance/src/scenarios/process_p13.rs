@@ -48,7 +48,7 @@ use tokio::time::Instant;
 
 pub use super::ScenarioFailure;
 use super::process::tools::{self, best_dump, fail, live, pause, published, published_all, settle};
-use super::{Scenario, ScenarioResult};
+use super::{Scenario, ScenarioResult, la_rule_settled};
 use crate::harness::inproc::Ack;
 use crate::harness::outcomes::partition_outcomes;
 use crate::harness::process::{ProcCluster, ProcOptions};
@@ -57,7 +57,7 @@ use crate::oracle::disk::{LogScan, acked_on_disk_copies, scan_partition};
 use crate::oracle::p13_upgrade::{
     OutcomeRecord, no_gated_before_finalize_from, no_reject_continue,
 };
-use crate::oracle::{election, la_rule, replica, standby};
+use crate::oracle::{election, replica, standby};
 
 /// Every Phase 13 tier-C scenario: none through the runner (module docs: each test owns
 /// its cluster lifecycle).
@@ -1127,16 +1127,9 @@ pub async fn final_checks(
     let views: Vec<DataDirView> = nodes.iter().map(|n| c.node_disk(*n)).collect();
     let count = PartitionCount::new(c.spec().partitions).expect("partitions > 0");
     acked_on_disk_copies(&views, acks, c.spec().min_insync, count).into_result()?;
-    let dump = best_dump(c);
     // 13-18: the audits continue from the snapshot state when the log was compacted (a
     // learner join compacts it): `la_rule::check_from`, `election::isr_only_from`.
-    la_rule::check_all_from(
-        &views,
-        c.spec().partitions,
-        &dump.snapshot_state,
-        &dump.entries,
-    )
-    .into_result()?;
+    let dump = la_rule_settled(&views, c.spec().partitions, || best_dump(c)).await?;
     election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()?;
     Ok(format!(
         "replica identity, acked on disk ({} acks over {} nodes), LA rule, ISR-only elections: pass (meta snapshot index {}, {} log entries)",

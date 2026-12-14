@@ -157,8 +157,8 @@ pub(crate) mod support {
     use crate::harness::inproc::{Ack, InProcCluster, MetaLogDump, TEST_WORKFLOW, read_meta_log};
     use crate::harness::{ApiClient, ClusterHarness, DataDirView};
     use crate::oracle::disk::{LogScan, acked_on_disk_with, scan_partition};
-    use crate::oracle::{election, la_rule, replica};
-    use crate::scenarios::{ScenarioFailure, ScenarioResult};
+    use crate::oracle::{election, replica};
+    use crate::scenarios::{ScenarioFailure, ScenarioResult, la_rule_settled};
 
     /// `[replication] replica_lag_max` of the tier-B node config.
     pub(crate) const LAG_MAX: Duration = Duration::from_secs(2);
@@ -768,14 +768,7 @@ pub(crate) mod support {
                 .is_some_and(|ph| matches!(ph.read_run(run), Ok(Some(_))))
         };
         acked_on_disk_with(&views, &acks, c.spec().min_insync, in_state).into_result()?;
-        let dump = meta_dump(c);
-        la_rule::check_all_from(
-            &views,
-            c.spec().partitions,
-            &dump.snapshot_state,
-            &dump.entries,
-        )
-        .into_result()?;
+        let dump = la_rule_settled(&views, c.spec().partitions, || meta_dump(c)).await?;
         election::isr_only_from(dump.snapshot_state.clone(), &dump.entries).into_result()
     }
 

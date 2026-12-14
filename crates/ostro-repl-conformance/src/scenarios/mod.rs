@@ -43,9 +43,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use crate::harness::ClusterSpec;
-use crate::harness::inproc::InProcCluster;
+use crate::harness::inproc::{InProcCluster, MetaLogDump};
 use crate::harness::process::ProcCluster;
+use crate::harness::{ClusterSpec, DataDirView};
+use crate::oracle::la_rule;
 
 /// Default per-scenario deadline.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(120);
@@ -57,6 +58,43 @@ pub enum Tier {
     B,
     /// Multi-process nodes behind the TCP chaos proxy (12-09).
     C,
+}
+
+/// How long [`la_rule_settled`] re-reads the meta log while the LA rule fails.
+pub const LA_SETTLE_T: Duration = Duration::from_secs(10);
+
+/// Re-read cadence of [`la_rule_settled`].
+const LA_SETTLE_STEP: Duration = Duration::from_millis(500);
+
+/// Runs the LA rule over the partition logs against the meta log `read` returns, and
+/// re-reads the meta log every 500 ms while it fails, up to [`LA_SETTLE_T`]; returns the
+/// dump that passed (the election oracle then uses it) or the last failure.
+///
+/// The cluster is not quiescent at the end of a run: the leader balancer may still move a
+/// leader. An election committed after the meta log is read but announced before the
+/// partition logs are scanned is no violation (seed 1744, rc.4 gate, 2026-12-14: p2 epoch 422
+/// committed at meta index 9337 between the two reads). The meta log only grows, so an
+/// announcement no committed election backs fails every later read too, and the rule itself
+/// is unchanged. A pass on the first read returns immediately.
+pub async fn la_rule_settled(
+    views: &[DataDirView],
+    partitions: u16,
+    mut read: impl FnMut() -> MetaLogDump,
+) -> Result<MetaLogDump, ScenarioFailure> {
+    // clock-exempt: test deadline
+    let end = tokio::time::Instant::now() + LA_SETTLE_T;
+    loop {
+        let dump = read();
+        let r = la_rule::check_all_from(views, partitions, &dump.snapshot_state, &dump.entries);
+        if r.violations.is_empty() {
+            return Ok(dump);
+        }
+        if tokio::time::Instant::now() >= end {
+            return Err(r.into_result().expect_err("violations are non-empty"));
+        }
+        // clock-exempt: test pacing
+        tokio::time::sleep(LA_SETTLE_STEP).await;
+    }
 }
 
 /// A measured oracle failure: the only valid red result.
