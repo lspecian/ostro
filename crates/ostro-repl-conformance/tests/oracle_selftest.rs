@@ -395,6 +395,96 @@ fn elect(epoch: u32, leader: u64, isr: Vec<u64>) -> MetaCommand {
     }
 }
 
+fn elect_from(epoch: u32, leader: u64, isr: Vec<u64>, expected_isr_version: u64) -> MetaCommand {
+    MetaCommand::ElectLeader {
+        partition: 0,
+        epoch,
+        leader,
+        isr,
+        expected_isr_version,
+        info: ElectionInfo::default(),
+    }
+}
+
+fn alter_isr(expected_isr_version: u64, isr: Vec<u64>) -> MetaCommand {
+    MetaCommand::AlterIsr {
+        partition: 0,
+        epoch: 1,
+        expected_isr_version,
+        isr,
+    }
+}
+
+/// A rejected election that lost its CAS (`StaleVersion`) is judged against the ISR
+/// published at its `expected_isr_version`, the one it was built from (user-approved
+/// 2026-12-15; P12 gate seeds 1741/1745: a proposer racing the controller's `AlterIsr`).
+#[test]
+fn election_judges_a_stale_rejected_proposal_by_the_isr_it_was_built_from() {
+    // (1) Built from isr_version 1 (ISR [1, 2]); an AlterIsr shrinking to [1] (version 2)
+    // is ordered first, apply rejects the election as stale: not a violation.
+    let log = replay(
+        [
+            placement(),
+            vec![alter_isr(1, vec![1]), elect_from(2, 2, vec![2], 1)],
+        ]
+        .concat(),
+    );
+    assert!(
+        matches!(
+            log[3].applied_result,
+            ostro_meta::MetaResult::StaleVersion { current: 2 }
+        ),
+        "{:?}",
+        log[3].applied_result
+    );
+    let ok = election::isr_only(&log);
+    assert!(ok.is_ok(), "{ok}");
+
+    // The same election applied (no race) against the shrunk ISR is still flagged.
+    let bad = election::isr_only(&replay(
+        [
+            placement(),
+            vec![alter_isr(1, vec![1]), elect_from(2, 2, vec![2], 2)],
+        ]
+        .concat(),
+    ));
+    assert!(
+        bad.mentions("elects node 2 outside the published ISR [1]"),
+        "{bad}"
+    );
+
+    // (2) Stale, but not inside the ISR of the version it names: an AlterIsr grows the ISR
+    // to [1, 2, 3] (version 2), and a proposal naming version 1 (ISR [1, 2]) elects 3 or
+    // adds 3. The ISR at its log position would allow both; the built-from ISR does not.
+    let grown =
+        |e: MetaCommand| replay([placement(), vec![alter_isr(1, vec![1, 2, 3]), e]].concat());
+    let bad = election::isr_only(&grown(elect_from(2, 3, vec![3], 1)));
+    assert!(
+        bad.mentions(
+            "elects node 3 outside the ISR published at isr_version 1 it was built from [1, 2]"
+        ),
+        "{bad}"
+    );
+    let bad = election::isr_only(&grown(elect_from(2, 0, vec![1, 3], 1)));
+    assert!(
+        bad.mentions(
+            "sets ISR [1, 3], not a subset of the ISR published at isr_version 1 it was built from [1, 2]"
+        ),
+        "{bad}"
+    );
+    assert!(!bad.mentions("outside"), "leader 0 is excepted: {bad}");
+
+    // (3) Stale against a version the partition never had.
+    let bad = election::isr_only(&replay(
+        [placement(), vec![elect_from(2, 2, vec![2], 7)]].concat(),
+    ));
+    assert!(
+        bad.mentions("epoch 2 built from isr_version 7, never published"),
+        "{bad}"
+    );
+    assert_eq!(bad.violations.len(), 1, "{bad}");
+}
+
 #[test]
 fn election_flags_out_of_isr_proposals_replacements_and_late_set_leader() {
     let ok = election::isr_only(&replay([placement(), vec![elect(2, 2, vec![2])]].concat()));

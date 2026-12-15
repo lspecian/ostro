@@ -29,6 +29,14 @@
   re-reads the meta log and re-runs every 500 ms for up to 10 s, and reports the last failure
   if it never passes. The meta log only grows, so an announcement with no committed election
   still fails; the rule itself is unchanged.
+- The conformance `election` oracle judges an `ElectLeader` that apply rejected for a lost
+  ISR CAS (`StaleVersion`) against the ISR published at the version it names
+  (`expected_isr_version`), the ISR it was built from, instead of the ISR at its log
+  position (user-approved 2026-12-15). Concurrent proposers race by design: a proposal built
+  at version v can be ordered after an `AlterIsr` that bumps to v+1 (P12 gate seeds 1741,
+  1745: a fresh-term request or a controller re-send racing the controller's `AlterIsr`).
+  Applied elections and other rejections are checked as before; a stale proposal naming a
+  version that was never published, or outside the ISR of the version it names, still fails.
 
 ## 1.0.0-rc.4 (release candidate, pre-release)
 

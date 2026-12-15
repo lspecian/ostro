@@ -76,6 +76,15 @@ fn compacted(cmds: Vec<MetaCommand>, at: usize) -> (MetaState, Vec<MetaLogEntry>
     )
 }
 
+/// `snapshot` with `entries` replayed over it.
+fn replayed(snapshot: &MetaState, entries: &[MetaLogEntry]) -> MetaState {
+    let mut state = snapshot.clone();
+    for e in entries {
+        state.apply(e.index, e.command.clone());
+    }
+    state
+}
+
 /// The isr_version the partition record has after `state`.
 fn isr_version(state: &MetaState) -> u64 {
     state.partition(0).expect("placed").value.isr_version
@@ -251,6 +260,19 @@ fn election_audit_on_a_compacted_meta_log() {
     let bad = election::isr_only_from(snapshot.clone(), &entries);
     assert!(bad.mentions("is not the bootstrap placement"), "{bad}");
     let (snapshot, mut entries) = history();
+    let v3 = isr_version(&replayed(&snapshot, &entries));
+    entries.push(MetaLogEntry {
+        index: 99,
+        command: elect(4, 7, vec![7], v3),
+        applied_result: ostro_meta::MetaResult::Ok { version: 0 },
+    });
+    let bad = election::isr_only_from(snapshot, &entries);
+    assert!(
+        bad.mentions("elects node 7 outside the published ISR"),
+        "{bad}"
+    );
+    // A stale election naming a version after the snapshot that was never published.
+    let (snapshot, mut entries) = history();
     entries.push(MetaLogEntry {
         index: 99,
         command: elect(4, 7, vec![7], 9),
@@ -258,8 +280,36 @@ fn election_audit_on_a_compacted_meta_log() {
     });
     let bad = election::isr_only_from(snapshot, &entries);
     assert!(
-        bad.mentions("elects node 7 outside the published ISR"),
+        bad.mentions("epoch 4 built from isr_version 9, never published"),
         "{bad}"
+    );
+
+    // (4) Stale elections (2026-12-15): one built from a version published after the
+    // snapshot is judged by that version's ISR; one built from a version the snapshot
+    // compacted cannot be resolved and falls back to the ISR at its log position.
+    let (snapshot, entries) = history();
+    let v_snap = isr_version(&snapshot);
+    let stale = |cmd: MetaCommand| {
+        let (snapshot, mut entries) = history();
+        entries.push(MetaLogEntry {
+            index: 99,
+            command: cmd,
+            applied_result: ostro_meta::MetaResult::Ok { version: 0 },
+        });
+        election::isr_only_from(snapshot, &entries)
+    };
+    assert!(v_snap > v1 && isr_version(&replayed(&snapshot, &entries)) > v_snap);
+    let ok = stale(elect(4, 2, vec![2], v_snap));
+    assert!(ok.is_ok(), "built from the snapshot's version: {ok}");
+    let ok = stale(elect(4, 2, vec![2], v1));
+    assert!(
+        ok.is_ok(),
+        "predates the snapshot, strict check passes: {ok}"
+    );
+    let bad = stale(elect(4, 7, vec![7], v1));
+    assert!(
+        bad.mentions("elects node 7 outside the published ISR [1, 2, 3]"),
+        "predates the snapshot, strict check: {bad}"
     );
 
     // An RF=1 SetPartitionLeader history compacted into a snapshot stays unflagged.

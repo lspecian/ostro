@@ -15,7 +15,7 @@
 //! | [`replica::identical_below_hw`] | data dirs, partition, HW | envelopes below HW byte-identical on every node (F1) |
 //! | [`standby::equal_state`] | data dirs, partition | equal `applied_offset` ⇒ equal `state_hash` and per-table digests |
 //! | [`la_rule::check`] | data dir, partition, meta log | each epoch starts with `LeaderAnnounced{e}` of meta's leader for e |
-//! | [`election::isr_only`] | meta log | every proposed election stays inside the published ISR; no re-placement; no `SetPartitionLeader` after bootstrap |
+//! | [`election::isr_only`] | meta log | every proposed election stays inside the published ISR (a stale-CAS rejection: the ISR at its `expected_isr_version`); no re-placement; no `SetPartitionLeader` after bootstrap |
 //! | [`objstore::chain_equals_committed`] | bucket, partition, committed records, HW | the reachable chain equals the committed log prefix byte for byte |
 //! | [`objstore::nothing_above`] | bucket, partition, HW | no chunk object ends above HW |
 //! | [`cluster_formed::check`] | the running cluster, spec | meta voters, RF, epochs, leaders, LA (measured precondition) |
