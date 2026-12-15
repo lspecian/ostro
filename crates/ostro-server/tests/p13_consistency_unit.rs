@@ -406,6 +406,53 @@ async fn published_leader_waits_for_its_takeover_bounded() {
 }
 
 #[tokio::test]
+async fn forwarded_in_call_catches_the_view_up_before_refusing() {
+    // The sender's view named this node, this node's view still names the old leader (2):
+    // a direct call is refused at once, a forwarded one first takes one metadata barrier.
+    let f = Fake::new(1);
+    f.hint.lock().unwrap().insert(0, 2);
+    f.assignment.lock().unwrap().insert(0, (2, Epoch(1)));
+    let t = f.now();
+    assert!(
+        check_partition_read(&*f, p(0), &RequestMeta::default())
+            .await
+            .is_err()
+    );
+    assert_eq!((f.now(), f.barriers()), (t, 0));
+    let fwd = RequestMeta {
+        hop: 1,
+        ..RequestMeta::default()
+    };
+    // The barrier reveals the election naming this node: the takeover wait follows
+    // (bounded by session_timeout; this fake's takeover never completes).
+    *f.after_barrier.lock().unwrap() = Some((0, (1, Epoch(2))));
+    let t = f.now();
+    let e = check_partition_read(&*f, p(0), &fwd).await.unwrap_err();
+    assert_eq!(reason(&e), Some("not_leader"));
+    assert_eq!(f.barriers(), 1);
+    let waited = f.now() - t;
+    assert!(
+        waited >= ST && waited < ST + Duration::from_millis(50),
+        "{waited:?}"
+    );
+    // The takeover completing during the wait is served.
+    f.leading.lock().unwrap().insert(0, Epoch(2));
+    f.anchor_age(Duration::ZERO);
+    check_partition_read(&*f, p(0), &fwd)
+        .await
+        .expect("forwarded read on the new leader");
+    // A stale sender: after the barrier the view still names another node: refused
+    // without the takeover wait.
+    f.leading.lock().unwrap().clear();
+    f.assignment.lock().unwrap().insert(0, (3, Epoch(3)));
+    f.hint.lock().unwrap().insert(0, 3);
+    let t = f.now();
+    assert!(check_partition_read(&*f, p(0), &fwd).await.is_err());
+    assert_eq!(f.now(), t);
+    assert_eq!(f.barriers(), 2);
+}
+
+#[tokio::test]
 async fn strict_reads_take_the_barrier_and_check_the_epoch() {
     let f = Fake::new(1);
     f.lead(0, 5);

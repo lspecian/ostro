@@ -21,6 +21,15 @@
   effect, but it was a proposal from a non-published ISR (P12 gate, oracle `election`). The
   handoff now aborts unproposed when the target left the ISR, and costs one metadata round
   trip more while appends are frozen.
+- A request re-routed across a planned leader change now rides through it instead of
+  answering `503`. Two windows broke the one re-route: the new leader's metadata view could
+  still name the old leader when the forwarded call arrived (it applies a commit only with
+  the next append or heartbeat; refused `not_leader`), and a resignation's leader-0 step
+  (`ResignLeader`, then the election) could be what the re-route saw first (refused
+  `partition_offline`). A forwarded-in call on a node not named leader in its own view now
+  takes one metadata read barrier before deciding (then the existing takeover wait), and a
+  re-route that finds the partition leaderless waits the rest of its budget once for the
+  successor (repl-conformance `ryw` `await_across_handoff` / `await_across_leader_change`).
 
 ### Testing
 - The conformance campaigns' end-of-run `la_rule` check no longer reports a false failure when

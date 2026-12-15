@@ -430,13 +430,13 @@ impl ControlPlane for FakeCp {
     }
 }
 
-/// The node as the router sees it: a scripted owner map (replaced by `after_wait` on the
-/// first wait), led set, peers and recording hooks.
+/// The node as the router sees it: a scripted owner map (`after_wait` applies one stage per
+/// wait, in order), led set, peers and recording hooks.
 struct FakeEnv {
     me: u64,
     count: PartitionCount,
     owners: Mutex<BTreeMap<u16, (Target, Epoch)>>,
-    after_wait: Mutex<Option<BTreeMap<u16, (Target, Epoch)>>>,
+    after_wait: Mutex<std::collections::VecDeque<BTreeMap<u16, (Target, Epoch)>>>,
     led: Vec<PartitionId>,
     unkeyed_local: bool,
     pick: usize,
@@ -453,7 +453,7 @@ impl FakeEnv {
             me,
             count: PartitionCount::new(4).unwrap(),
             owners: Mutex::new(BTreeMap::new()),
-            after_wait: Mutex::new(None),
+            after_wait: Mutex::default(),
             led: vec![],
             unkeyed_local: true,
             pick: 0,
@@ -469,12 +469,24 @@ impl FakeEnv {
         self
     }
 
+    /// The owner after the first wait.
     fn then(self, p: u16, t: Target, e: u32) -> Self {
+        {
+            let mut q = self.after_wait.lock().unwrap();
+            if q.is_empty() {
+                q.push_back(BTreeMap::new());
+            }
+            q[0].insert(p, (t, Epoch(e)));
+        }
+        self
+    }
+
+    /// The owner after the next wait (a new stage after the last one).
+    fn then_next(self, p: u16, t: Target, e: u32) -> Self {
         self.after_wait
             .lock()
             .unwrap()
-            .get_or_insert_with(BTreeMap::new)
-            .insert(p, (t, Epoch(e)));
+            .push_back(BTreeMap::from([(p, (t, Epoch(e)))]));
         self
     }
 
@@ -534,7 +546,7 @@ impl RouteEnv for FakeEnv {
                 limit.as_millis()
             ),
         );
-        if let Some(next) = self.after_wait.lock().unwrap().take() {
+        if let Some(next) = self.after_wait.lock().unwrap().pop_front() {
             self.owners.lock().unwrap().extend(next);
         }
         Box::pin(async {})
@@ -803,6 +815,65 @@ async fn not_leader_reroutes_once_after_the_view_moves() {
             .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
+}
+
+#[tokio::test]
+async fn reroute_waits_through_a_leaderless_window() {
+    // A resignation: the leader refuses, the view first shows no leader (`ResignLeader`),
+    // then the elected successor. The one re-route waits through the leader-0 window.
+    let log: Log = Arc::default();
+    let inner = FakeCp::new(1, &log);
+    let peer2 = FakeCp::new(2, &log);
+    peer2.fail("cancel_run", vec![not_leader(2, 3)]);
+    let peer3 = FakeCp::new(3, &log);
+    let env = FakeEnv::new(1, &log)
+        .own(2, Target::Node(2), 5)
+        .then(2, Target::Offline(PartitionId(2)), 6)
+        .then_next(2, Target::Node(3), 7)
+        .peer(peer2)
+        .peer(peer3);
+    let (cp, core) = routed(env, inner);
+    cp.cancel_run(cancel(&run_of(2))).await.unwrap();
+    let l = snapshot(&log);
+    assert!(l[0].starts_with("call node=2 cancel_run hop=1"), "{l:?}");
+    assert!(
+        l[1].starts_with("wait p=2 seen=(Node(2), Epoch(5))"),
+        "{l:?}"
+    );
+    assert!(
+        l[2].starts_with("wait p=2 seen=(Offline(") && l[2].contains("Epoch(6)"),
+        "{l:?}"
+    );
+    assert!(l[3].starts_with("call node=3 cancel_run hop=1"), "{l:?}");
+    assert_eq!(
+        core.stats()
+            .rerouted
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        core.stats()
+            .offline
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    // Still leaderless after that wait: offline 503, no further wait.
+    log.lock().unwrap().clear();
+    let inner = FakeCp::new(1, &log);
+    let peer2 = FakeCp::new(2, &log);
+    peer2.fail("cancel_run", vec![not_leader(2, 3)]);
+    let env = FakeEnv::new(1, &log)
+        .own(2, Target::Node(2), 5)
+        .then(2, Target::Offline(PartitionId(2)), 6)
+        .peer(peer2);
+    let (cp, _) = routed(env, inner);
+    let e = cp.cancel_run(cancel(&run_of(2))).await.unwrap_err();
+    assert_eq!(e.reason(), Some("partition_offline"));
+    let waits = snapshot(&log)
+        .iter()
+        .filter(|x| x.starts_with("wait"))
+        .count();
+    assert_eq!(waits, 2, "{:?}", snapshot(&log));
 }
 
 #[tokio::test]

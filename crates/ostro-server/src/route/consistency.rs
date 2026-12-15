@@ -330,6 +330,12 @@ async fn lease(env: &dyn ReadEnv, meta: &RequestMeta) -> bool {
 /// `LeaderAnnounced` of the new term) is still running: the router re-routes only once, and
 /// a call routed (or forwarded) here by the published assignment would otherwise answer
 /// `not_leader` for the few milliseconds of the takeover.
+///
+/// A call **forwarded** here whose local view does not name this node yet: the sender's view
+/// named it, so the sender may have applied the election first (a follower of the metadata
+/// group applies a commit only with the next append or heartbeat). One metadata read barrier
+/// catches the local view up before deciding; a sender whose view was the stale one costs
+/// that one round trip and is refused as before.
 async fn leading_or_takeover(
     env: &dyn ReadEnv,
     p: PartitionId,
@@ -338,19 +344,32 @@ async fn leading_or_takeover(
     if let Some(e) = env.leading(p) {
         return Some(e);
     }
-    if env.leader_hint(p) != Some(env.node_id()) {
-        return None;
-    }
+    let me = env.node_id();
+    let named = |env: &dyn ReadEnv| {
+        env.leader_hint(p) == Some(me)
+            || (meta.is_forwarded() && env.assignment(p).is_some_and(|(l, _)| l == me))
+    };
     let mut until = env.now() + env.session_timeout();
     if let Some(d) = meta.deadline {
         until = until.min(d);
+    }
+    if !named(env) {
+        if !meta.is_forwarded() || env.read_index_barrier(until).await.is_err() {
+            return None;
+        }
+        if let Some(e) = env.leading(p) {
+            return Some(e);
+        }
+        if !named(env) {
+            return None;
+        }
     }
     while env.now() < until {
         env.sleep(ANCHOR_POLL).await;
         if let Some(e) = env.leading(p) {
             return Some(e);
         }
-        if env.leader_hint(p) != Some(env.node_id()) {
+        if !named(env) {
             return None;
         }
     }

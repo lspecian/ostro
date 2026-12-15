@@ -491,8 +491,22 @@ impl RouteCore {
                 return r;
             }
             let mut rerouted = false;
+            // The end of the re-route wait, once a refusal started it.
+            let mut reroute_until: Option<Instant> = None;
             loop {
                 let (target, epoch) = self.env.owner(p);
+                if matches!(target, Target::Offline(_))
+                    && let Some(until) = reroute_until.take()
+                    && now() < until
+                {
+                    // A re-route that found the partition leaderless: the leader-0 window of
+                    // a resignation (`ResignLeader`, then the election) seen between the
+                    // refusal and the successor. Wait the rest of the re-route budget once
+                    // for a leader instead of answering offline at once.
+                    let rest = until.saturating_duration_since(now());
+                    self.env.wait_change(p, (target, epoch), rest).await;
+                    continue;
+                }
                 let res = match target {
                     Target::Local => self.local(access, local()).await,
                     Target::Node(n) => {
@@ -538,6 +552,7 @@ impl RouteCore {
                 };
                 rerouted = true;
                 self.stats.rerouted.fetch_add(1, Ordering::Relaxed);
+                reroute_until = Some(now() + budget);
                 self.env.wait_change(p, (target, epoch), budget).await;
                 if remaining(&meta).is_some_and(|r| r.is_zero()) {
                     self.stats.exhausted.fetch_add(1, Ordering::Relaxed);
