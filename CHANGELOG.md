@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.5 (release candidate, pre-release)
 
 ### Fixes
 - A cluster member whose metadata log stopped short of a join no longer freezes when the
