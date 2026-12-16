@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0
+
+First stable release. Same code as 1.0.0-rc.5, plus test and documentation changes:
+
+- The SDK end-to-end retry test (`retry_exhaust`) allows the up to 25 ms by which the wall
+  clock of an append trails the run's logical time (a 1 ms flake on aarch64).
+- `install.md` carries the real minisign public key of the release signatures.
+- The release checklist records the 1.0.0 scope decisions and the dell-4 quiet-run evidence;
+  the 2 h and seven-day soaks, the LAN benchmark and the SDK packages follow in 1.0.x.
+
 ## 1.0.0-rc.5 (release candidate, pre-release)
 
 ### Fixes
