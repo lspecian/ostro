@@ -184,3 +184,25 @@ FAIL.
 - **The cron slice stays as pre-registered.** A tenant admin can create tenant schedules (it
   always could: `admin` scope on the tenant). The load token has no `admin` scope, so the
   system admin still creates `soak-tick`.
+
+### 2026-12-16 (1.0.0 quiet run on dell-4, commit 78059066)
+
+**Result: FAIL.** A 2 h `soak_smoke` (one node, release build, `--rated auto` = 141,128 steps/s
+from the 60 s benchmark, load 0.7 = 9,879 runs/s) failed C1, C2, C3, C4, C5, C7, C8 and C9.
+C6 passed. `verdict.json` and `samples.jsonl` are kept with the 1.0.0 evidence.
+
+- **Setup (harness).** `OSTRO_PROC_ROOT` was not set, so the data dir went to `/dev/shm`
+  inside a container with a 36 GiB memory limit. Data grew about 1.5 GB per minute (state,
+  snapshots and WAL reached 38 GB). At 26 min the container ran out of memory (33.5 GB of it
+  shmem) and the kernel killed the node. C5, C7 and C8, and the C3 WAL-floor value (read
+  from the empty last sample), follow from that kill. The WAL floor did advance on every
+  partition while the node ran.
+- **Finding (product).** From minute 8, while 16 GB of memory was still free, start-ack p99
+  rose to 4 to 10 s in some intervals, the node shed 20 to 40 % of the load, and open fds
+  climbed from about 1,000 to 7,000. Each partition writes a full-state snapshot every
+  256 MiB of WAL, so the snapshot cost grows with the state (12 GB of snapshots by minute 15).
+  The rated value is a burst on an empty node and is 14 times the 1.0 claim.
+
+**Decision (user, 2026-12-16).** The 2 h soak moves to 1.0.x with the seven-day soak. The
+next soak sets `OSTRO_PROC_ROOT` to an NVMe directory and `ulimit -n 65536`. The
+snapshot-cost finding is tracked for 1.0.x. The criteria C1 to C9 do not change.

@@ -39,6 +39,11 @@ measurements and crash campaigns on dell-4) and the signed release. Items 4 and 
 soak, LAN benchmark) and the SDK packages of item 6 move to 1.0.x: they are run and recorded
 after the tag, and a failure is fixed in a point release.
 
+The 2 h soak of item 3 also moves to 1.0.x. It failed on 2026-12-16 (data dir on `/dev/shm`
+in a 36 GiB container, and latency spikes from full-state snapshots at 9,879 runs/s); see
+the 2026-12-16 amendment in [soak.md](soak.md). The container runtime check of item 3 is
+not run for 1.0.0 (no podman or skopeo on dell-4).
+
 ## Before 1.0.0 final
 
 ### 1. Remote CI green on the rc commit
@@ -68,6 +73,8 @@ Run on dell-4 after the Phase 12 and Phase 13 crash campaigns finish (never conc
 Record the campaign results too (status script in the orchestrator directory).
 
 ```bash
+cargo build -p ostro --release --locked                          # the benches and the soak use target/release/ostro
+export OSTRO_BENCH_BIN=$PWD/target/release/ostro OSTRO_PROC_ROOT=/path/on/nvme; ulimit -n 65536
 bash scripts/jepsen-run.sh gate                                   # 2 seeds x 30 min
 OSTRO_FUZZ_SECS=60 bash scripts/fuzz-smoke.sh                     # 15 targets x 60 s
 OSTRO_BENCH_ENFORCE=1 cargo test --release -p ostro-jepsen --locked --test bench_single -- --ignored --nocapture --test-threads=1
