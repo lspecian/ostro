@@ -30,6 +30,14 @@ git push origin v1.0.0-rc.1   # only when the maintainer decides to publish the 
 - **External security review:** deferred to 1.x. The tracker stays in
   [review-findings.md](security/review-findings.md); fuzzing, the threat model and the review
   packet ([review-packet.md](security/review-packet.md)) are done.
+- **Tenant fairness across nodes:** deferred to 1.x (see the open item below).
+
+## Scope decisions for 1.0.0 final (user, 2026-12-16)
+
+1.0.0 is tagged after items 1 to 3 below (remote CI, image and chart, the quiet-machine
+measurements and crash campaigns on dell-4) and the signed release. Items 4 and 5 (seven-day
+soak, LAN benchmark) and the SDK packages of item 6 move to 1.0.x: they are run and recorded
+after the tag, and a failure is fixed in a point release.
 
 ## Before 1.0.0 final
 

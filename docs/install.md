@@ -30,12 +30,9 @@ key. Check the signature first, then the checksum.
 
 ### The release public key
 
-<!-- The release workflow publishes the key line with the first release
-     (repository variable OSTRO_RELEASE_MINISIGN_PUBKEY). Replace the placeholder then. -->
-
 ```text
 untrusted comment: ostro release key
-RW<release public key: published with the first release>
+RWQdf3KNF4PxXHFGtBFS3LJ5/pdodv0NEFAOjq9HR4GzgjeK4WhfKfT5
 ```
 
 The same key is attached to every release as `minisign.pub` and embedded in the published
@@ -48,7 +45,7 @@ what protects it. A change of the release key is announced in the release notes.
 
 ```sh
 V=1.0.0
-minisign -Vm SHA256SUMS -P 'RW<release public key>'      # or: -p minisign.pub
+minisign -Vm SHA256SUMS -P 'RWQdf3KNF4PxXHFGtBFS3LJ5/pdodv0NEFAOjq9HR4GzgjeK4WhfKfT5'      # or: -p minisign.pub
 grep " ostro-$V-x86_64-unknown-linux-musl.tar.gz\$" SHA256SUMS | sha256sum -c
 tar -xzf "ostro-$V-x86_64-unknown-linux-musl.tar.gz" ostro
 ./ostro --version

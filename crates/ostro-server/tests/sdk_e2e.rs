@@ -255,7 +255,14 @@ async fn retry_exhaust() {
         assert_eq!(d["failure"]["kind"], "transient", "{e}");
         let at = d["retry_at_ms"].as_u64().expect("retry_at_ms");
         let ts = e["ts_ms"].as_u64().expect("ts_ms");
-        assert_eq!(at - ts, gap, "attempt {} backoff: {e}", i + 1);
+        // retry_at is the run's logical now plus the backoff; ts_ms is the wall clock at the
+        // append, read a little later (1 ms short of the gap on a slow aarch64 runner).
+        let lead = at as i64 - ts as i64;
+        assert!(
+            (gap as i64 - 25..=gap as i64).contains(&lead),
+            "attempt {} backoff {gap} ms, retry_at - ts = {lead} ms: {e}",
+            i + 1
+        );
     }
     // Each retry ran no earlier than its journaled retry_at.
     for w in saf.windows(2) {
