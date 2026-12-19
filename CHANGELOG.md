@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+### Fixes
+- Snapshot cost no longer grows with the state size. Each local snapshot is a full export of
+  the partition's state, and 1.0.0 made one due every `[snapshots] bytes` (64 MiB) of WAL. A
+  partition whose state is many times that re-exported all of it about once per
+  `min_interval`, so snapshot I/O per appended byte grew with the state (quadratic in total):
+  in the 2026-12-16 soak at about 9,900 runs/s the snapshot directory reached 12 GB by
+  minute 15 and start-ack p99 rose to 4 to 10 s while the node shed load. The early trigger
+  is now `max(bytes, bytes_ratio × size of the newest snapshot)`; with the default
+  `bytes_ratio = 1.0` snapshot writes stay at most the WAL bytes written and the WAL kept
+  beyond a snapshot stays at about one snapshot's size. `interval` (1 h) and `min_interval`
+  are unchanged; small partitions still snapshot every 64 MiB.
+- A snapshot export `fdatasync`s its file every 16 MiB instead of leaving the whole file
+  dirty for one final `sync_all`, so a multi-GB snapshot no longer causes a writeback burst
+  that stalls the WAL's fsyncs on the same disk.
+
+### Configuration
+- New key `[snapshots] bytes_ratio` (default `1.0`, `OSTRO_SNAPSHOTS__BYTES_RATIO`; a
+  finite number ≥ 0, `0` restores the 1.0.0 fixed trigger). Existing configs keep working.
+- `operations-sizing.md` names the TOML key `[snapshots] bytes` (it said `bytes_threshold`,
+  which the config loader rejects).
+
+### Packaging
+- SDKs: publish `ostro` and `ostro-client` to PyPI and npm at 1.0.0 through the manual
+  `publish-sdks.yml` workflow (PyPI and npm trusted publishing, npm provenance); packages gain
+  license, repository and homepage metadata. Setup is in `docs/publishing-sdks.md`.
+
 ## 1.0.0
 
 First stable release. Same code as 1.0.0-rc.5, plus test and documentation changes:

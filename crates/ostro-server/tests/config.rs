@@ -442,6 +442,7 @@ fn phase8_defaults_match_p8_d22() {
     assert_eq!(s.interval, HOUR);
     assert_eq!(s.min_interval, Duration::from_secs(60));
     assert_eq!(s.bytes_threshold, 67_108_864);
+    assert_eq!(s.bytes_ratio, 1.0);
     assert_eq!(s.keep, 1);
     // [backup] -> BackupConfig (off)
     let b = c.backup.to_backup_config();
@@ -494,6 +495,7 @@ enabled = false
 interval = "30m"
 min_interval = "10s"
 bytes = 1024
+bytes_ratio = 0.5
 keep = 3
 
 [backup]
@@ -549,6 +551,7 @@ node_rate_per_sec = 70
         s.bytes_threshold, 1024,
         "the `bytes` key maps to bytes_threshold"
     );
+    assert_eq!(s.bytes_ratio, 0.5);
     assert_eq!(s.keep, 3);
 
     let b = c.backup.to_backup_config();
@@ -618,12 +621,14 @@ fn phase8_unknown_env_key_is_rejected() {
         false,
         &env(&[
             ("OSTRO_SNAPSHOTS__INTERVAL", "2h"),
+            ("OSTRO_SNAPSHOTS__BYTES_RATIO", "0.25"),
             ("OSTRO_TELEMETRY__SAMPLE_RATIO", "0.5"),
         ]),
         &Overrides::default(),
     )
     .expect("env");
     assert_eq!(c.snapshots.interval.get(), 2 * HOUR);
+    assert_eq!(c.snapshots.bytes_ratio, 0.25);
     assert_eq!(c.telemetry.sample_ratio, 0.5);
 }
 
@@ -656,6 +661,16 @@ fn phase8_value_validation() {
     assert!(err.contains("telemetry.otlp_endpoint"), "{err}");
     let err = load_toml("[snapshots]\nkeep = 0\n").unwrap_err();
     assert!(err.contains("snapshots.keep"), "{err}");
+    let err = load_toml("[snapshots]\nbytes_ratio = -1.0\n").unwrap_err();
+    assert!(err.contains("snapshots.bytes_ratio"), "{err}");
+    // An integer ratio and 0 (the fixed trigger alone) are accepted; `[snapshots]` without
+    // the key (a 1.0.0 config) keeps the default.
+    let c = load_toml("[snapshots]\nbytes_ratio = 0.0\n").expect("0");
+    assert_eq!(c.snapshots.bytes_ratio, 0.0);
+    let c = load_toml("[snapshots]\nbytes_ratio = 2\n").expect("integer");
+    assert_eq!(c.snapshots.bytes_ratio, 2.0);
+    let c = load_toml("[snapshots]\nbytes = 1024\n").expect("1.0.0 config");
+    assert_eq!(c.snapshots.bytes_ratio, 1.0);
     let err = load_toml("[log]\nformat = \"xml\"\n").unwrap_err();
     assert!(err.contains("xml"), "{err}");
     let c = load_toml("[log]\nformat = \"json\"\n").expect("json log format");

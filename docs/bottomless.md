@@ -46,7 +46,8 @@ Two related sections control what bottomless uploads and what the node may delet
 enabled = true
 interval = "1h"          # snapshot at least this often when something was applied
 min_interval = "60s"     # never more often than this
-bytes = 268435456        # ... or when this many envelope bytes were appended since the last one
+bytes = 268435456        # ... or when this many envelope bytes were appended since the last one,
+bytes_ratio = 1.0        # ... or bytes_ratio x the newest snapshot's size, whichever is larger (1.0.1)
 keep = 2                 # local snapshots kept; the oldest kept one is the local trim floor
 
 [blob_gc]                # local mark/sweep (08-19) + remote delayed deletion with bottomless on

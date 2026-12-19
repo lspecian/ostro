@@ -772,6 +772,12 @@ impl ServerConfig {
         for (name, value) in self.telemetry.otlp_headers.iter_mut() {
             value.resolve(&format!("telemetry.otlp_headers.{name}"), env)?;
         }
+        let r = self.snapshots.bytes_ratio;
+        if !(r.is_finite() && r >= 0.0) {
+            return Err(ConfigError::Invalid(format!(
+                "snapshots.bytes_ratio must be a finite number >= 0 (got {r})"
+            )));
+        }
         let ratio = self.telemetry.sample_ratio;
         if !(0.0..=1.0).contains(&ratio) {
             return Err(ConfigError::Invalid(format!(
@@ -1267,7 +1273,7 @@ impl Default for TelemetrySection {
 }
 
 /// `[snapshots]` → [`ostro_partition::leader::snapshot::SnapshotConfig`] (P8-D1/D2).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SnapshotsSection {
     pub enabled: bool,
@@ -1275,10 +1281,14 @@ pub struct SnapshotsSection {
     pub interval: FriendlyDuration,
     /// Never snapshot more often than this (default `60s`).
     pub min_interval: FriendlyDuration,
-    /// Snapshot early after this many appended bytes (default 64 MiB). The TOML key is
-    /// `bytes` (P8-D22).
+    /// Lower bound of the early trigger: snapshot early after at least this many appended
+    /// bytes (default 64 MiB). The TOML key is `bytes` (P8-D22).
     #[serde(rename = "bytes")]
     pub bytes_threshold: u64,
+    /// The early trigger scales with the state (1.0.1): snapshot early once the appended
+    /// bytes reach `max(bytes, bytes_ratio × size of the newest snapshot)` (default 1.0;
+    /// `0` = the fixed `bytes` trigger alone).
+    pub bytes_ratio: f64,
     /// Local snapshots kept per partition (default 1; the WAL is trimmed up to the oldest
     /// kept snapshot).
     pub keep: usize,
@@ -1292,6 +1302,7 @@ impl Default for SnapshotsSection {
             interval: d.interval.into(),
             min_interval: d.min_interval.into(),
             bytes_threshold: d.bytes_threshold,
+            bytes_ratio: d.bytes_ratio,
             keep: d.keep,
         }
     }
@@ -1304,6 +1315,7 @@ impl SnapshotsSection {
             interval: self.interval.get(),
             min_interval: self.min_interval.get(),
             bytes_threshold: self.bytes_threshold,
+            bytes_ratio: self.bytes_ratio,
             keep: self.keep,
         }
     }

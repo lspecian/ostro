@@ -9,10 +9,15 @@
 //! retained snapshot plus the log rebuilds the state.
 //!
 //! Writing one snapshot:
-//! 1. export on a blocking thread, one partition at a time node-wide (a semaphore: a full scan
-//!    evicts the block cache, research Pitfall 6), into `snapshots/pNNNN/.tmp-<off>` while
-//!    hashing it (sha256 of the whole file, for the remote key of 08-13);
-//! 2. `sync_all`; write the `.blobrefs` sidecar (tmp + fsync + rename);
+//! 1. export on a blocking thread (never on the async runtime), one partition at a time
+//!    node-wide (a semaphore: a full scan evicts the block cache, research Pitfall 6), into
+//!    `snapshots/pNNNN/.tmp-<off>` while hashing it (sha256 of the whole file, for the remote
+//!    key of 08-13). The file is `fdatasync`ed every [`EXPORT_SYNC_BYTES`] written, so an
+//!    export never leaves gigabytes of dirty pages for one final flush (a writeback burst that
+//!    stalls the WAL's own fsyncs on the same disk, and that dirty-page throttling charges to
+//!    every writer);
+//! 2. `sync_all` (by then only the last chunk is dirty); write the `.blobrefs` sidecar
+//!    (tmp + fsync + rename);
 //! 3. fail point `snapshot::before_rename`; rename to `<applied 20d>.osnap`;
 //! 4. fail point `snapshot::before_dir_fsync`; fsync the directory;
 //! 5. **only then** publish the new local floor (the oldest of the newest `keep` snapshots);
@@ -26,8 +31,19 @@
 //! Cadence (the ticker, spawned by [`spawn`] when [`SnapshotConfig::enabled`]): every
 //! `min(interval, 10 s)` the service snapshots when something was applied since the last
 //! snapshot, at least `min_interval` after it, and either `interval` elapsed or the envelope
-//! bytes appended since then reach `bytes_threshold`. All times come from the injected
+//! bytes appended since then reach the **early trigger**
+//! `max(bytes_threshold, bytes_ratio × size of the newest snapshot)` (see
+//! [`SnapshotConfig::early_trigger_bytes`]). All times come from the injected
 //! [`Clock`](crate::clock::Clock).
+//!
+//! Why the trigger scales with the snapshot (1.0.1): every snapshot is a full export of the
+//! partition's state. With a fixed byte trigger a partition whose state is many times the
+//! trigger re-exports all of it every `bytes_threshold` of WAL, so the snapshot I/O per
+//! appended byte grows with the state and the total cost grows quadratically (the 2026-12-16
+//! soak: 12 GB of snapshots by minute 15, start-ack p99 of 4-10 s). With the proportional
+//! trigger a snapshot of `S` bytes is written at most once per `bytes_ratio × S` appended, so
+//! snapshot writes stay at most `1 / bytes_ratio` of the WAL bytes, and the WAL kept beyond the
+//! newest snapshot stays at about `bytes_ratio ×` its size (or one `interval` of log).
 //!
 //! `.blobrefs` sidecar layout: the `BlobRefs` frame payload (`u32 LE n`, then `n` sorted,
 //! deduplicated 32-byte sha256 digests).
@@ -53,7 +69,7 @@ use crate::store::snapshot::{
 };
 
 /// Local snapshot cadence and retention.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SnapshotConfig {
     /// Snapshots (and the trim they allow) are taken at all.
     pub enabled: bool,
@@ -61,10 +77,15 @@ pub struct SnapshotConfig {
     pub interval: Duration,
     /// Never snapshot more often than this (default 60 s).
     pub min_interval: Duration,
-    /// Take a snapshot early once this many envelope bytes were appended since the last one
-    /// (default 64 MiB: with the WAL trim floor at the snapshot, this bounds the WAL bytes a
-    /// partition keeps beyond its state).
+    /// Lower bound of the early (byte) trigger: never snapshot early before this many envelope
+    /// bytes were appended since the last snapshot (default 64 MiB).
     pub bytes_threshold: u64,
+    /// The early trigger scales with the state: snapshot early once the envelope bytes
+    /// appended since the last snapshot reach `bytes_ratio ×` that snapshot's file size (or
+    /// `bytes_threshold`, whichever is larger). Default 1.0: snapshot writes stay at most the
+    /// WAL bytes written, and the WAL kept beyond the snapshot stays at about one snapshot's
+    /// size. `0` disables the proportional part (the pre-1.0.1 fixed trigger).
+    pub bytes_ratio: f64,
     /// Local snapshots retained per partition (default 1). The trim floor is the oldest
     /// retained snapshot, so with 1 the WAL is trimmed up to the newest durable snapshot; a
     /// larger `keep` keeps proportionally more WAL as a fallback against a damaged snapshot.
@@ -78,10 +99,38 @@ impl Default for SnapshotConfig {
             interval: Duration::from_secs(3600),
             min_interval: Duration::from_secs(60),
             bytes_threshold: 64 * 1024 * 1024,
+            bytes_ratio: DEFAULT_BYTES_RATIO,
             keep: 1,
         }
     }
 }
+
+/// Default [`SnapshotConfig::bytes_ratio`].
+pub const DEFAULT_BYTES_RATIO: f64 = 1.0;
+
+impl SnapshotConfig {
+    /// Envelope bytes appended since a snapshot of `last_snapshot_bytes` bytes that make the
+    /// next one due early: `max(bytes_threshold, bytes_ratio × last_snapshot_bytes)`.
+    /// A non-finite or negative ratio counts as 0 (config validation rejects them).
+    pub fn early_trigger_bytes(&self, last_snapshot_bytes: u64) -> u64 {
+        let r = if self.bytes_ratio.is_finite() && self.bytes_ratio > 0.0 {
+            self.bytes_ratio
+        } else {
+            0.0
+        };
+        // f64 -> u64 `as` saturates (and is exact enough for byte counts).
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let scaled = (r * last_snapshot_bytes as f64) as u64;
+        self.bytes_threshold.max(scaled)
+    }
+}
+
+/// The export `fdatasync`s its file every this many bytes written (bounded dirty pages).
+pub const EXPORT_SYNC_BYTES: u64 = 16 << 20;
 
 /// Longest ticker period.
 const MAX_TICK: Duration = Duration::from_secs(10);
@@ -245,6 +294,8 @@ struct SvcState {
     last_offset: Offset,
     /// Clock time of the newest snapshot (or of the service start).
     last_at_ms: u64,
+    /// File size of the newest snapshot (`0` = none): the base of the proportional trigger.
+    last_bytes: u64,
 }
 
 /// The snapshot service of one partition.
@@ -303,6 +354,10 @@ impl SnapshotService {
             },
             None => (Offset(0), now),
         };
+        let last_bytes = retained
+            .last()
+            .and_then(|s| std::fs::metadata(&s.path).ok())
+            .map_or(0, |m| m.len());
         info!(
             partition = partition.0,
             snapshots = retained.len(),
@@ -322,6 +377,7 @@ impl SnapshotService {
                 retained,
                 last_offset,
                 last_at_ms,
+                last_bytes,
             }),
         })
     }
@@ -426,6 +482,7 @@ impl SnapshotService {
         }
         st.last_offset = applied;
         st.last_at_ms = created_at_ms;
+        st.last_bytes = info.bytes;
         drop(st);
 
         let secs = started.elapsed().as_secs_f64();
@@ -473,25 +530,34 @@ impl SnapshotService {
         u64::try_from(u128::from(total) * u128::from(delta) / u128::from(span)).unwrap_or(u64::MAX)
     }
 
-    /// One cadence decision; takes a snapshot when due.
-    async fn tick(&self, ctx: &LeaderCtx, stop: Arc<StopFlags>) -> Result<(), SnapshotError> {
-        let applied = *ctx.handle.machine().applied().borrow();
-        let (last, last_at) = {
+    /// The cadence rule (module docs): is a snapshot due now, with `applied` the applied
+    /// offset? `appended(last)` estimates the envelope bytes appended since the newest snapshot
+    /// at `last`; it is only called once the cheaper checks pass.
+    async fn due(&self, applied: Offset, appended: impl FnOnce(Offset) -> u64) -> bool {
+        let (last, last_at, last_bytes) = {
             let st = self.state.lock().await;
-            (st.last_offset, st.last_at_ms)
+            (st.last_offset, st.last_at_ms, st.last_bytes)
         };
         if applied <= last {
-            return Ok(());
+            return false;
         }
         let now = self.clock.now_ms();
         let since = Duration::from_millis(now.saturating_sub(last_at));
         if since < self.cfg.min_interval {
-            return Ok(());
+            return false;
         }
+        since >= self.cfg.interval || appended(last) >= self.cfg.early_trigger_bytes(last_bytes)
+    }
+
+    /// One cadence decision; takes a snapshot when due.
+    async fn tick(&self, ctx: &LeaderCtx, stop: Arc<StopFlags>) -> Result<(), SnapshotError> {
+        let applied = *ctx.handle.machine().applied().borrow();
         let log = ctx.handle.log();
-        let due = since >= self.cfg.interval
-            || self.estimate_bytes(last, applied, log.log_start(), log.log_end())
-                >= self.cfg.bytes_threshold;
+        let due = self
+            .due(applied, |last| {
+                self.estimate_bytes(last, applied, log.log_start(), log.log_end())
+            })
+            .await;
         if due {
             self.take_cancellable(Some(stop)).await?;
         }
@@ -542,6 +608,29 @@ impl<W: Write> Write for HashWriter<W> {
     }
 }
 
+/// A file that `fdatasync`s itself every [`EXPORT_SYNC_BYTES`] written, so a large export
+/// writes back steadily instead of leaving it all to the final `sync_all`.
+struct SyncEvery {
+    f: std::fs::File,
+    unsynced: u64,
+}
+
+impl Write for SyncEvery {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let n = self.f.write(b)?;
+        self.unsynced += n as u64;
+        if self.unsynced >= EXPORT_SYNC_BYTES {
+            self.f.sync_data()?;
+            self.unsynced = 0;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.f.flush()
+    }
+}
+
 macro_rules! snap_fail_point {
     ($name:literal) => {
         #[cfg(feature = "failpoints")]
@@ -564,7 +653,13 @@ fn write_snapshot(
     let tmp = dir.join(format!("{TMP_PREFIX}{hint:020}"));
     let file = std::fs::File::create(&tmp)?;
     let mut w = HashWriter {
-        w: io::BufWriter::with_capacity(1 << 20, file),
+        w: io::BufWriter::with_capacity(
+            1 << 20,
+            SyncEvery {
+                f: file,
+                unsynced: 0,
+            },
+        ),
         h: Sha256::new(),
         stop: stop.clone(),
     };
@@ -580,7 +675,8 @@ fn write_snapshot(
     let HashWriter { w, h, .. } = w;
     let file = w
         .into_inner()
-        .map_err(|e| SnapshotError::Io(e.into_error()))?;
+        .map_err(|e| SnapshotError::Io(e.into_error()))?
+        .f;
     let sha256: [u8; 32] = h.finalize().into();
     let applied = Offset(info.applied_offset);
     if have_newest && applied <= newest {
@@ -713,6 +809,197 @@ mod tests {
         let stop = Arc::new(StopFlags::default());
         let r = write_snapshot(&store, &dir, 0, Offset(0), false, Some(stop)).unwrap();
         assert!(r.is_some(), "the uncancelled export wrote nothing");
+    }
+
+    const MIB: u64 = 1 << 20;
+
+    fn service(
+        tmp: &Path,
+        cfg: SnapshotConfig,
+        clock: Arc<crate::clock::ManualClock>,
+    ) -> Arc<SnapshotService> {
+        let count = PartitionCount::new(1).unwrap();
+        let (store, _) = PartitionStore::open(
+            tmp,
+            PartitionId(0),
+            count,
+            &crate::store::StoreConfig::default(),
+        )
+        .unwrap();
+        let retained = scan_dir(&snapshot_dir(tmp, PartitionId(0))).unwrap();
+        SnapshotService::new(
+            PartitionId(0),
+            count,
+            tmp,
+            Arc::new(store),
+            cfg,
+            clock,
+            SnapshotShared::new(),
+            retained,
+        )
+    }
+
+    /// Set the newest snapshot as the cadence sees it.
+    async fn set_last(svc: &SnapshotService, offset: u64, at_ms: u64, bytes: u64) {
+        let mut st = svc.state.lock().await;
+        st.last_offset = Offset(offset);
+        st.last_at_ms = at_ms;
+        st.last_bytes = bytes;
+    }
+
+    #[test]
+    fn early_trigger_is_max_of_floor_and_ratio() {
+        let mut c = SnapshotConfig::default();
+        assert_eq!(c.bytes_ratio, 1.0);
+        assert_eq!(
+            c.early_trigger_bytes(0),
+            64 * MIB,
+            "no snapshot yet: the floor"
+        );
+        assert_eq!(
+            c.early_trigger_bytes(10 * MIB),
+            64 * MIB,
+            "small state: the floor"
+        );
+        assert_eq!(
+            c.early_trigger_bytes(1024 * MIB),
+            1024 * MIB,
+            "large state: 1x"
+        );
+        c.bytes_ratio = 0.5;
+        assert_eq!(c.early_trigger_bytes(1024 * MIB), 512 * MIB);
+        c.bytes_ratio = 0.0;
+        assert_eq!(
+            c.early_trigger_bytes(1024 * MIB),
+            64 * MIB,
+            "0 = fixed trigger"
+        );
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            c.bytes_ratio = bad;
+            assert_eq!(c.early_trigger_bytes(1024 * MIB), 64 * MIB, "{bad}");
+        }
+        c.bytes_ratio = 1e30;
+        assert_eq!(c.early_trigger_bytes(u64::MAX), u64::MAX, "saturates");
+    }
+
+    /// The proportional trigger: a partition with a 1 GiB snapshot is not re-exported every
+    /// 64 MiB of WAL, only after about 1 GiB; time and `min_interval` gate it as before.
+    #[tokio::test]
+    async fn cadence_scales_the_byte_trigger_with_the_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::new(1_000_000));
+        let svc = service(tmp.path(), SnapshotConfig::default(), Arc::clone(&clock));
+        let t0 = clock.now_ms();
+        set_last(&svc, 100, t0, 1024 * MIB).await;
+        clock.advance(120_000); // past min_interval, well before interval
+        let applied = Offset(200);
+
+        assert!(
+            !svc.due(applied, |_| 64 * MIB).await,
+            "64 MiB of WAL over a 1 GiB state"
+        );
+        assert!(!svc.due(applied, |_| 1023 * MIB).await);
+        assert!(
+            svc.due(applied, |_| 1024 * MIB).await,
+            "1x the snapshot appended"
+        );
+
+        // The estimate is asked for the bytes since the newest snapshot.
+        let mut asked = None;
+        let _ = svc
+            .due(applied, |last| {
+                asked = Some(last);
+                0
+            })
+            .await;
+        assert_eq!(asked, Some(Offset(100)));
+
+        // Small state: the 64 MiB floor still applies.
+        set_last(&svc, 100, t0, MIB).await;
+        assert!(!svc.due(applied, |_| 63 * MIB).await);
+        assert!(svc.due(applied, |_| 64 * MIB).await);
+    }
+
+    #[tokio::test]
+    async fn cadence_time_gates_still_apply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::new(1_000_000));
+        let svc = service(tmp.path(), SnapshotConfig::default(), Arc::clone(&clock));
+        let t0 = clock.now_ms();
+        set_last(&svc, 100, t0, 1024 * MIB).await;
+
+        // Before min_interval: never, whatever was appended (and no estimate is made).
+        clock.advance(59_999);
+        assert!(!svc.due(Offset(200), |_| u64::MAX).await);
+        let mut called = false;
+        let _ = svc
+            .due(Offset(200), |_| {
+                called = true;
+                0
+            })
+            .await;
+        assert!(!called, "no estimate before min_interval");
+
+        // Nothing applied since the snapshot: never, even after interval.
+        clock.advance(3_600_000);
+        assert!(!svc.due(Offset(100), |_| u64::MAX).await);
+        // interval elapsed: due without any bytes.
+        assert!(svc.due(Offset(101), |_| 0).await);
+    }
+
+    /// `take` records the snapshot's size and a restarted service reads it back from disk,
+    /// so the proportional trigger survives a restart.
+    #[tokio::test]
+    async fn snapshot_size_is_tracked_across_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::new(1_000_000));
+        let cfg = SnapshotConfig {
+            bytes_ratio: 2.0,
+            bytes_threshold: 1,
+            ..SnapshotConfig::default()
+        };
+        let svc = service(tmp.path(), cfg.clone(), Arc::clone(&clock));
+        let ev = svc
+            .take()
+            .await
+            .unwrap()
+            .expect("a fresh store has an applied offset");
+        let len = std::fs::metadata(&ev.path).unwrap().len();
+        assert_eq!(ev.info.bytes, len);
+        assert_eq!(svc.state.lock().await.last_bytes, len);
+        drop(svc);
+
+        let svc = service(tmp.path(), cfg, Arc::clone(&clock));
+        let st = svc.state.lock().await;
+        assert_eq!(st.last_bytes, len, "read from the newest snapshot on disk");
+        assert_eq!(st.last_offset, ev.applied_offset);
+        drop(st);
+        clock.advance(120_000);
+        let applied = Offset(ev.applied_offset.0 + 1);
+        assert!(!svc.due(applied, |_| 2 * len - 1).await);
+        assert!(svc.due(applied, |_| 2 * len).await);
+    }
+
+    /// The periodic `fdatasync` writer writes everything through.
+    #[test]
+    fn sync_every_writes_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        let mut w = io::BufWriter::new(SyncEvery {
+            f: std::fs::File::create(&path).unwrap(),
+            unsynced: 0,
+        });
+        let chunk = vec![7u8; 1 << 20];
+        for _ in 0..(EXPORT_SYNC_BYTES / (1 << 20) + 3) {
+            w.write_all(&chunk).unwrap();
+        }
+        let inner = w.into_inner().map_err(|e| e.into_error()).unwrap();
+        assert!(inner.unsynced < EXPORT_SYNC_BYTES);
+        drop(inner);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            EXPORT_SYNC_BYTES + 3 * (1 << 20)
+        );
     }
 
     #[test]

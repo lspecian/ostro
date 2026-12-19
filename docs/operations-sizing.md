@@ -227,8 +227,9 @@ and the WAL below the latest snapshot is trimmed.
 
 A rough budget: `runs per day × steps per run × bytes per step × retention days`, plus payloads,
 plus the snapshots kept (below), plus headroom for the WAL tail between snapshots
-(`[snapshots] bytes_threshold`, 64 MiB per partition at most before a snapshot is due, plus up
-to one `[storage] wal_segment_bytes` segment that is not yet sealed).
+(`max([snapshots] bytes, bytes_ratio × snapshot size)` per partition before a snapshot is due:
+64 MiB, or about one snapshot's size once the state is larger, at most one `interval` of log;
+plus up to one `[storage] wal_segment_bytes` segment that is not yet sealed).
 
 ### Steady-state disk with retention
 
@@ -248,7 +249,7 @@ Where the bytes of a node go, and what bounds each part:
 | `state/` tables | live rows of every run not yet expired, plus deleted rows fjall has not compacted away yet | runs completed per retention period |
 | `state/` journals | fjall's own write-ahead journal, about 64 MB per partition (it rotates at 64 MB; an older one is deleted once its memtables are flushed) | fixed: about `P × 64 MB` (1.5 GB at `P = 24`), up to twice that briefly |
 | `snapshots/` | one copy of each partition's live rows per kept snapshot (`[snapshots] keep`, default 1), lz4-compressed | about the size of the state tables × `keep`; a second copy exists while a new snapshot is written |
-| `wal/` | the log above the oldest kept snapshot | about one `[snapshots] interval` (1 h) of log, or `bytes_threshold` (64 MiB) per partition, plus the active segment |
+| `wal/` | the log above the oldest kept snapshot | about one `[snapshots] interval` (1 h) of log, or `max(bytes, bytes_ratio × snapshot size)` (64 MiB, or about the size of the partition's snapshot) per partition and kept snapshot, plus the active segment |
 | `blobs/` | payloads above the 256 KiB inline limit, modules | blob GC (`[blob_gc]`, hourly, 1 h grace) deletes blobs no row, module or kept snapshot references |
 
 So at the plateau: **disk ≈ (runs per day × bytes per run × retention days) × (1 + `keep`)
@@ -295,7 +296,8 @@ Each partition snapshots its state store so recovery replays only the WAL tail:
 | `[snapshots] enabled` | `true` | |
 | `[snapshots] interval` | `1h` | longest time between snapshots |
 | `[snapshots] min_interval` | `60s` | shortest time between snapshots |
-| `[snapshots] bytes_threshold` | 64 MiB | WAL bytes since the last snapshot that make one due |
+| `[snapshots] bytes` | 64 MiB | WAL bytes since the last snapshot that make one due early, at least (the lower bound of the early trigger) |
+| `[snapshots] bytes_ratio` | `1.0` | the early trigger scales with the state: a snapshot is due once the WAL appended since the last one reaches `max(bytes, bytes_ratio × size of the last snapshot)`. Snapshot writes then stay at most `1 / bytes_ratio` of the WAL written, whatever the state size. `0` = the fixed `bytes` trigger alone (1.0.0 behaviour, whose snapshot cost grows with the state) |
 | `[snapshots] keep` | 1 | local snapshots kept per partition; the WAL is trimmed up to the oldest kept one, so `keep = 2` keeps a fallback snapshot and about twice the WAL |
 
 ### Storage footprint knobs (`[storage]`)

@@ -625,7 +625,7 @@ Notes:
 `[secrets]` is described in [secrets.md](secrets.md). A complete example with non-default values,
 as parsed by the configuration test (`crates/ostro-server/tests/config.rs`):
 
-<!-- ostro:snippet path=crates/ostro-server/tests/config.rs lines=834-853 -->
+<!-- ostro:snippet path=crates/ostro-server/tests/config.rs lines=849-868 -->
 ```toml
 [egress]
 allow_private = ["10.0.0.0/8", "127.0.0.0/8"]
