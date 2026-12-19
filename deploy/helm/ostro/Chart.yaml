@@ -2,8 +2,8 @@ apiVersion: v2
 name: ostro
 description: Ostro durable Wasm workflow engine (3-voter server StatefulSet, worker pool, optional KEDA scaling and NetworkPolicies)
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.0.1
+appVersion: "1.0.1"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/lspecian/ostro
 sources:

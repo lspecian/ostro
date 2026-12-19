@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1
+
+A security and snapshot-cost release. A single node still does not sustain 70 % of its 60 s
+burst rate once its state grows past a few GB (the 2026-12-19 soak in `docs/soak.md`); that
+is being investigated for 1.0.2.
 
 ### Security
 - wasmtime 50.0.4 -> 50.0.5 (cranelift 0.137.5) for RUSTSEC-2026-0691 (a nested Wasm entry

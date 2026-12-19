@@ -206,3 +206,26 @@ C6 passed. `verdict.json` and `samples.jsonl` are kept with the 1.0.0 evidence.
 **Decision (user, 2026-12-16).** The 2 h soak moves to 1.0.x with the seven-day soak. The
 next soak sets `OSTRO_PROC_ROOT` to an NVMe directory and `ulimit -n 65536`. The
 snapshot-cost finding is tracked for 1.0.x. The criteria C1 to C9 do not change.
+
+### 2026-12-19 (1.0.1 candidate on dell-4, commit 1d6bf042)
+
+**Result: FAIL.** A 2 h `soak_smoke` (one node, release build, data dir on NVMe,
+`ulimit -n 65536`, `--rated auto` = 70,264 steps/s from the 60 s benchmark, load 0.7 =
+4,918 runs/s) failed C1 (RSS +58 %), C2 (fds 357 to 9,850), C4 (start-ack p99 755 ms, step
+p99 4.6 s) and C9 (3,186 acked starts/s, 64.8 % of target). C3, C5, C6, C7 and C8 passed:
+0 lost and 0 duplicated runs over 22.7 million, no restart, and at most one snapshot per
+partition.
+
+- **The snapshot fix works.** The proportional trigger (1.0.1) took about eight snapshot
+  rounds in 2 h instead of one about every minute; snapshots stayed at one per partition and
+  the WAL floor advanced.
+- **Finding (product).** Latency held for about 9 minutes (state under 6 GB). From then on,
+  start-ack p99 was 0.4 to 1.8 s per interval, 25 to 50 % of the starts were shed, and
+  throughput fell to 2,000 to 3,000 runs/s while the state grew at about 12 GB/h (the soak
+  deletes no runs) to 25 GB. Open fds grew with the state. fjall repeatedly rotated every
+  keyspace to reduce its journal. The node and the load generator shared 12 CPUs at a load
+  average of 30 to 50. Sustained throughput on a growing state is well below the 60 s burst
+  on an empty node; the likely cause is storage compaction falling behind, not yet profiled.
+
+**Decision (user, 2026-12-19).** Release 1.0.1 (the snapshot fix and the wasmtime security
+update) and investigate sustained throughput for 1.0.2. The criteria C1 to C9 do not change.
