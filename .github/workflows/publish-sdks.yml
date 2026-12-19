@@ -176,7 +176,7 @@ jobs:
           fi
           flags=(--provenance --access public)
           [[ "$DRY_RUN" == "true" ]] && flags+=(--dry-run)
-          for t in dist/ostro-*.tgz; do
+          for t in ./dist/ostro-*.tgz; do   # ./ prefix: a bare dist/x.tgz is read as a GitHub user/repo spec
             echo "npm publish $t ${flags[*]}"
             npm publish "$t" "${flags[@]}"
           done
