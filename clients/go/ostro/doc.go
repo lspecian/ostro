@@ -9,4 +9,4 @@
 package ostro
 
 // Version is the client module version.
-const Version = "0.1.0"
+const Version = "1.0.0"
