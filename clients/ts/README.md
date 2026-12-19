@@ -6,7 +6,7 @@ dependencies.
 
 ## Install
 
-Once published: `npm install ostro-client`. Until then install from a checkout
+Install with `npm install ostro-client`, or from a checkout
 (`npm install ./clients/ts`) or from the path inside the SDK bundle.
 
 ## Quick start

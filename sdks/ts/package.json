@@ -1,8 +1,24 @@
 {
   "name": "ostro",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "TypeScript SDK for Ostro durable workflows (WIT ostro:runtime@0.1.0)",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/lspecian/ostro",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lspecian/ostro.git",
+    "directory": "sdks/ts"
+  },
+  "bugs": {
+    "url": "https://github.com/lspecian/ostro/issues"
+  },
+  "keywords": [
+    "ostro",
+    "workflows",
+    "durable-execution",
+    "wasm",
+    "sdk"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -11,12 +27,16 @@
     "src",
     "wit",
     "rolldown.ostro.mjs",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "test": "node --test test/"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -1,11 +1,27 @@
 [project]
 name = "ostro"
-version = "0.1.0"
+version = "1.0.0"
 description = "Python SDK for Ostro durable workflows (WIT ostro:runtime@0.1.0)"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["ostro", "workflows", "durable-execution", "wasm", "sdk"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
 # The SDK runs inside a componentize-py guest: no runtime dependencies, ever.
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/lspecian/ostro"
+Repository = "https://github.com/lspecian/ostro"
+Issues = "https://github.com/lspecian/ostro/issues"
 
 [build-system]
 requires = ["hatchling==1.27.0"]

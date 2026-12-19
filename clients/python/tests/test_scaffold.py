@@ -9,4 +9,4 @@ import ostro_client  # noqa: E402
 
 
 def test_version():
-    assert ostro_client.__version__ == "0.1.0"
+    assert ostro_client.__version__ == "1.0.0"

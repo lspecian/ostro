@@ -7,6 +7,6 @@ import { VERSION } from "../src/index.js";
 
 test("VERSION matches package.json", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(VERSION, "0.1.0");
+  assert.equal(VERSION, "1.0.0");
   assert.equal(VERSION, pkg.version);
 });

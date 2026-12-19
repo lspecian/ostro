@@ -14,7 +14,7 @@ from .client import DEFAULT_SERVER, Client, parse_duration, sha256_hex
 from .errors import OstroError
 from .routes import ROUTES
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "DEFAULT_SERVER",

@@ -178,26 +178,26 @@ CI does not build the fork (a cold build needs ~3.6 GB and ~6–30 min).
 
 ## Packaging (dry runs only)
 
-Publishing to PyPI/npm is human_needed (D-P9-19): `uv publish`, `twine upload` and
-`npm publish` are never run by plans or CI.
+Publishing is done only by the `publish-sdks.yml` workflow, by hand
+(see [publishing-sdks.md](publishing-sdks.md)); plans and ordinary CI never publish.
 
-Python (`ostro` 0.1.0, pure-python wheel + sdist, hatchling 1.27.0):
+Python (`ostro` 1.0.0, pure-python wheel + sdist, hatchling 1.27.0):
 
 ```bash
 cd sdks/python && uv build --out-dir ../../target/dist/python
-python3 -m zipfile -l ../../target/dist/python/ostro-0.1.0-py3-none-any.whl
-tar tzf ../../target/dist/python/ostro-0.1.0.tar.gz
+python3 -m zipfile -l ../../target/dist/python/ostro-1.0.0-py3-none-any.whl
+tar tzf ../../target/dist/python/ostro-1.0.0.tar.gz
 ```
 
 - wheel: `ostro/{__init__,_bindings,_determinism,_host,ctx,effects,errors,export,json,loop,ops,saga,step}.py`,
-  `ostro/py.typed`, `ostro/wit/runtime.wit`, `ostro-0.1.0.dist-info/{METADATA,WHEEL,RECORD}`;
-  metadata `Name: ostro`, `Version: 0.1.0`, `License-Expression: Apache-2.0`,
+  `ostro/py.typed`, `ostro/wit/runtime.wit`, `ostro-1.0.0.dist-info/{METADATA,WHEEL,RECORD}`;
+  metadata `Name: ostro`, `Version: 1.0.0`, `License-Expression: Apache-2.0`,
   `Requires-Python: >=3.12`, no dependencies;
 - sdist: the same package files plus `pyproject.toml`, `PKG-INFO`, `.gitignore`; no tests,
   examples or caches. No project URL (the repository has no public remote yet), no README
   until 09-20.
 
-TypeScript (`ostro` 0.1.0, `"type": "module"`, Apache-2.0, no dependencies):
+TypeScript (`ostro` 1.0.0, `"type": "module"`, Apache-2.0, no dependencies):
 
 ```bash
 cd sdks/ts && npm pack --dry-run --json

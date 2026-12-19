@@ -8,12 +8,12 @@ componentize-qjs 0.5.0). **StarlingMonkey** (componentize-js 0.23.0) is a suppor
 fallback (D-P9-1). A QuickJS module imports only `ostro:runtime/*`, with zero `wasi:`
 imports (SDK-03), and exports only `ostro:runtime/workflows@0.1.0`.
 
-- Package: `ostro` 0.1.0, ESM, ships `.ts` sources (`src/`), no dependencies, Node 24 for
+- Package: `ostro` 1.0.0, ESM, ships `.ts` sources (`src/`), no dependencies, Node 24 for
   host tests.
 - Status: the whole three-language conformance suite passes in TypeScript (27 engine-leg
   and 16 server-leg scenarios on QuickJS, cross-compared with Rust; the StarlingMonkey
   smoke subset passes too; see [docs/conformance.md](../../docs/conformance.md)).
-- Not yet published to npm (see [Publishing](#publishing)).
+- Published to npm as `ostro` (see [Publishing](#publishing)).
 
 ## Build a module
 
@@ -257,8 +257,9 @@ recorded on one build replay on another. Details:
 ## Publishing
 
 `npm pack --dry-run --json` lists `package.json`, `README.md`, `rolldown.ostro.mjs`,
-`src/*.ts` and `wit/runtime.wit`. Publishing to npm is a human step (D-P9-19). Until
-then, `build-guest.sh` stages this directory as `node_modules/ostro` in every build.
+`src/*.ts`, `wit/runtime.wit` and `LICENSE`. Releases go out through the `publish-sdks.yml`
+workflow (see [docs/publishing-sdks.md](../../docs/publishing-sdks.md)). `build-guest.sh`
+stages this directory as `node_modules/ostro` in every build.
 
 ## Tests
 

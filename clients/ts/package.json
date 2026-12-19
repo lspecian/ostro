@@ -1,8 +1,23 @@
 {
   "name": "ostro-client",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "TypeScript/JavaScript client for the Ostro REST API (no runtime dependencies)",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/lspecian/ostro",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lspecian/ostro.git",
+    "directory": "clients/ts"
+  },
+  "bugs": {
+    "url": "https://github.com/lspecian/ostro/issues"
+  },
+  "keywords": [
+    "ostro",
+    "workflows",
+    "durable-execution",
+    "client"
+  ],
   "type": "module",
   "exports": {
     ".": {
@@ -19,9 +34,13 @@
   },
   "files": [
     "src/",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test 'test/**/*.test.js'"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

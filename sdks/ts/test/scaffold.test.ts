@@ -22,7 +22,7 @@ function withHost<T>(h: FakeHost | undefined, body: () => T): T {
 }
 
 test("version", () => {
-  assert.equal(VERSION, "0.1.0");
+  assert.equal(VERSION, "1.0.0");
 });
 
 test("setHost/host round-trip", () => {

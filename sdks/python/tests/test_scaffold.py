@@ -21,7 +21,7 @@ WIT_COPY = SDK_ROOT / "ostro" / "wit" / "runtime.wit"
 
 
 def test_version() -> None:
-    assert ostro.__version__ == "0.1.0"
+    assert ostro.__version__ == "1.0.0"
 
 
 def test_fake_host_satisfies_the_host_protocol(fake_host: FakeHost) -> None:

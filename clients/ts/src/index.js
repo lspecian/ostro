@@ -5,7 +5,7 @@
 // crates/ostro-client/tests/contract.rs.
 
 /** Package version. */
-export const VERSION = "0.1.0";
+export const VERSION = "1.0.0";
 
 export { Client, OstroError, DEFAULT_SERVER, parseDuration, sha256Hex } from "./client.js";
 export { ROUTES } from "./routes.js";

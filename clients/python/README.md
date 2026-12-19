@@ -5,7 +5,7 @@ no runtime dependencies. Python 3.9+.
 
 ## Install
 
-Once published: `pip install ostro-client`. Until then install from a checkout
+Install with `pip install ostro-client`, or from a checkout
 (`pip install clients/python`) or from the path inside the SDK bundle.
 
 ## Quick start

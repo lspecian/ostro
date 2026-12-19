@@ -14,7 +14,7 @@
 import { bindingsHost } from "./bindings.ts";
 import { setGuestHost } from "./export.ts";
 
-export const VERSION = "0.1.0";
+export const VERSION = "1.0.0";
 
 export { workflow, workflows } from "./export.ts";
 export type { RunResult, WorkflowDefinition, WorkflowFn, WorkflowMeta, WorkflowOpts } from "./export.ts";

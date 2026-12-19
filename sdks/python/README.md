@@ -7,11 +7,11 @@ with componentize-py 0.25.1. It imports only `ostro:runtime/*` and exports `work
 plus componentize-py's `exports` init hook, which the engine accepts by exact shape
 (ENG-1).
 
-- Package: `ostro` 0.1.0, pure Python, no dependencies, `requires-python >= 3.12`. Host
+- Package: `ostro` 1.0.0, pure Python, no dependencies, `requires-python >= 3.12`. Host
   unit tests run on CPython 3.12; guest code runs on componentize-py's embedded CPython 3.14.
 - Status: the whole three-language conformance suite passes in Python (27 engine-leg and
   16 server-leg scenarios, cross-compared with Rust; see [docs/conformance.md](../../docs/conformance.md)).
-- Not yet published to PyPI (see [Publishing](#publishing)).
+- Published to PyPI as `ostro` (see [Publishing](#publishing)).
 
 ## Build a module
 
@@ -262,9 +262,10 @@ Details: [docs/sdk-builds.md](../../docs/sdk-builds.md).
 
 ## Publishing
 
-`uv build` produces `ostro-0.1.0-py3-none-any.whl` and an sdist as a dry run. Publishing
-to PyPI is a human step (D-P9-19). Until then, `build-guest.sh` stages this directory into
-every build, so no install is needed.
+`uv build` produces `ostro-1.0.0-py3-none-any.whl` and an sdist. Releases go out through
+the `publish-sdks.yml` workflow (PyPI trusted publishing, see
+[docs/publishing-sdks.md](../../docs/publishing-sdks.md)). `build-guest.sh` stages this
+directory into every build, so no install is needed.
 
 ## Tests
 

@@ -1,0 +1,182 @@
+# Publish the four SDK/client packages (manual only; see docs/publishing-sdks.md).
+#   PyPI: ostro (sdks/python), ostro-client (clients/python)   - trusted publishing (OIDC), no token
+#   npm:  ostro (sdks/ts),     ostro-client (clients/ts)       - provenance; NPM_TOKEN only for the
+#                                                                 first publish of each package
+# dry_run (default true) builds, tests and runs `npm publish --dry-run`; nothing is uploaded.
+# Third-party actions are pinned to full commit SHAs (same pins as ci.yml / release.yml).
+name: Publish SDKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which registry to publish to"
+        type: choice
+        options: [all, pypi, npm]
+        default: all
+      dry_run:
+        description: "Build and test only; upload nothing"
+        type: boolean
+        default: true
+      version:
+        description: "Expected version of all four packages (the job fails if any differs)"
+        type: string
+        default: "1.0.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-sdks
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify versions and run package tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.13.0"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.7.15"
+      - name: All four package versions equal the expected version
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version input: $EXPECTED"; exit 1; }
+          bad=0
+          for f in sdks/python/pyproject.toml clients/python/pyproject.toml; do
+            v="$(python3 -c "import sys,tomllib;print(tomllib.load(open(sys.argv[1],'rb'))['project']['version'])" "$f")"
+            echo "$f $v"; [[ "$v" == "$EXPECTED" ]] || bad=1
+          done
+          for f in sdks/ts/package.json clients/ts/package.json; do
+            v="$(node -p "require('./$f').version")"
+            echo "$f $v"; [[ "$v" == "$EXPECTED" ]] || bad=1
+          done
+          v="$(node -p "require('./sdks/ts/package-lock.json').version")"
+          echo "sdks/ts/package-lock.json $v"; [[ "$v" == "$EXPECTED" ]] || bad=1
+          [[ "$bad" == 0 ]] || { echo "::error::package versions differ from $EXPECTED"; exit 1; }
+      - name: Python SDK tests
+        working-directory: sdks/python
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run --no-project --python 3.12 --with pytest==8.4.2 python -m pytest tests -q
+      - name: TypeScript SDK tests
+        run: |
+          out="$(node --test --test-reporter=tap sdks/ts/test/ 2>&1)" || { echo "$out"; exit 1; }
+          grep -E '^# (tests|pass|fail)' <<<"$out"
+          grep -Eq '^# pass [1-9][0-9]*$' <<<"$out"
+          grep -Eq '^# fail 0$' <<<"$out"
+      - name: Latest released ostro binary (the client tests spawn it)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ostro-bin"
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ostro-*-x86_64-unknown-linux-musl.tar.gz' --dir "$RUNNER_TEMP/ostro-bin"
+          tar -xzf "$RUNNER_TEMP"/ostro-bin/ostro-*.tar.gz -C "$RUNNER_TEMP/ostro-bin" ostro
+          "$RUNNER_TEMP/ostro-bin/ostro" --version
+          echo "OSTRO_BIN=$RUNNER_TEMP/ostro-bin/ostro" >> "$GITHUB_ENV"
+      - name: Client tests (python, ts)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          (cd clients/python && uv run --no-project --python 3.12 --with pytest==8.4.2 python -m pytest tests -q)
+          out="$(node --test --test-reporter=tap 'clients/ts/test/**/*.test.js' 2>&1)" || { echo "$out"; exit 1; }
+          grep -E '^# (tests|pass|fail)' <<<"$out"
+          grep -Eq '^# pass [1-9][0-9]*$' <<<"$out"
+          grep -Eq '^# fail 0$' <<<"$out"
+
+  pypi:
+    name: PyPI (ostro, ostro-client)
+    needs: verify
+    if: inputs.target == 'all' || inputs.target == 'pypi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write # trusted publishing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.7.15"
+      - name: Build sdist and wheel for both packages
+        run: |
+          set -euo pipefail
+          # one directory per package: the publish action uploads each directory's files
+          uv build --out-dir dist/ostro sdks/python
+          uv build --out-dir dist/ostro-client clients/python
+          ls -l dist/*
+      - name: Publish ostro to PyPI
+        if: ${{ !inputs.dry_run }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/ostro
+      - name: Publish ostro-client to PyPI
+        if: ${{ !inputs.dry_run }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/ostro-client
+
+  npm:
+    name: npm (ostro, ostro-client)
+    needs: verify
+    if: inputs.target == 'all' || inputs.target == 'npm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm provenance and trusted publishing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.13.0"
+          registry-url: "https://registry.npmjs.org"
+      - name: Pack both packages (the tarballs are what gets published)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (cd sdks/ts && npm pack --dry-run --json && npm pack --pack-destination ../../dist)
+          (cd clients/ts && npm pack --dry-run --json && npm pack --pack-destination ../../dist)
+          ls -l dist
+      - name: Publish to npm
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          # Empty once every package has a trusted publisher on npmjs.com; then npm falls back
+          # to the OIDC token. A first publish needs the token (docs/publishing-sdks.md).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          # setup-node writes an .npmrc that reads NODE_AUTH_TOKEN; with no token, drop it so
+          # npm uses trusted publishing instead of sending an empty bearer token.
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "NPM_TOKEN not set: using npm trusted publishing (OIDC)"
+            unset NODE_AUTH_TOKEN
+            [[ -z "${NPM_CONFIG_USERCONFIG:-}" ]] || : > "$NPM_CONFIG_USERCONFIG"
+          fi
+          flags=(--provenance --access public)
+          [[ "$DRY_RUN" == "true" ]] && flags+=(--dry-run)
+          for t in dist/ostro-*.tgz; do
+            echo "npm publish $t ${flags[*]}"
+            npm publish "$t" "${flags[@]}"
+          done
