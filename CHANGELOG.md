@@ -2,6 +2,12 @@
 
 ## 1.0.1 (unreleased)
 
+### Security
+- wasmtime 50.0.4 -> 50.0.5 (cranelift 0.137.5) for RUSTSEC-2026-0691 (a nested Wasm entry
+  on an async fiber got a fresh stack limit, so a guest could abort the host),
+  RUSTSEC-2026-0692 (Winch only; Ostro builds Cranelift, not Winch) and RUSTSEC-2026-0693
+  (Wasm GC only; Ostro does not enable GC).
+
 ### Fixes
 - Snapshot cost no longer grows with the state size. Each local snapshot is a full export of
   the partition's state, and 1.0.0 made one due every `[snapshots] bytes` (64 MiB) of WAL. A
